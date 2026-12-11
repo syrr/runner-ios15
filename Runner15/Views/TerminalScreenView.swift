@@ -168,9 +168,8 @@ private struct TerminalPage: View {
         VStack(spacing: 0) {
             if let problem = controller.connectionProblem {
                 banner(problem, color: .red)
-            } else if let closedReason = controller.closedReason {
-                banner("会话已结束（\(closedText(closedReason))）", color: .orange)
-            } else if let attachError = controller.attachError {
+            } else if let attachError = controller.attachError,
+                      !controller.isStopped {
                 HStack {
                     Text(attachError).font(.caption)
                     Spacer()
@@ -192,11 +191,63 @@ private struct TerminalPage: View {
                 .padding(.vertical, 6)
                 .background(Color.yellow.opacity(0.2))
             }
-            TerminalRepresentable(controller: controller, fontSize: fontSize)
-                .ignoresSafeArea(.container, edges: .bottom)
+            ZStack {
+                TerminalRepresentable(controller: controller, fontSize: fontSize)
+                    .ignoresSafeArea(.container, edges: .bottom)
+                if controller.isStopped {
+                    stoppedCard
+                }
+            }
         }
         .onAppear { controller.start() }
         .onDisappear { controller.stop() }
+    }
+
+    /// Paused/exited card for a session with no live terminal:
+    /// no attach attempt, no connection error; resume waits for
+    /// the status push to turn live, then attaches.
+    private var stoppedCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "pause.circle")
+                .font(.system(size: 40))
+                .foregroundColor(.secondary)
+            Text("会话已停止")
+                .font(.headline)
+            if let closedReason = controller.closedReason {
+                Text(closedText(closedReason))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            if let resumeError = controller.resumeError {
+                Text(resumeError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .multilineTextAlignment(.center)
+            }
+            if controller.resuming {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在恢复…").font(.subheadline)
+                }
+            } else {
+                Button {
+                    controller.resume()
+                } label: {
+                    Text(controller.resumeError == nil ? "恢复会话" : "重试恢复")
+                        .font(.body.weight(.semibold))
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 10)
+                }
+                .background(Color.accentColor)
+                .foregroundColor(.white)
+                .cornerRadius(10)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 300)
+        .background(Color(UIColor.secondarySystemBackground))
+        .cornerRadius(16)
+        .shadow(color: .black.opacity(0.35), radius: 16, y: 4)
     }
 
     private var controllerText: String {
@@ -250,6 +301,9 @@ private struct TerminalRepresentable: UIViewRepresentable {
         context.coordinator.fontSize = fontSize
         context.coordinator.syncGeneration(container)
         context.coordinator.applyFont(container)
+        if controller.isStopped {
+            container.terminalView?.resignFirstResponder()
+        }
     }
 
     @MainActor
@@ -289,7 +343,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
                 send: { [weak controller] data in controller?.input(data) })
             container.install(terminal)
             controller.terminalView = terminal
-            if wasFirstResponder || generation == 0 {
+            if (wasFirstResponder || generation == 0), !controller.isStopped {
                 DispatchQueue.main.async { terminal.becomeFirstResponder() }
             }
         }

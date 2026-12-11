@@ -15,6 +15,19 @@ final class TerminalController: ObservableObject {
     @Published private(set) var generation = 0
     @Published private(set) var attachError: String?
     @Published private(set) var connectionProblem: String?
+    /// Session has no live terminal (stopped/error): show the
+    /// paused card with a resume button instead of attaching.
+    @Published private(set) var isStopped = false
+    @Published private(set) var resuming = false
+    @Published private(set) var resumeError: String?
+    private var sessionStatus: String?
+    /// A non-notRunning attach failure: no automatic retry on
+    /// size changes (that looped the error banner); the user
+    /// retries explicitly or a reconnect clears it.
+    private var attachFailed = false
+    /// Resume accepted but the terminal is not live yet; wait for
+    /// the next status push instead of showing the stopped card.
+    private var awaitingLiveAfterResume = false
     private var cancellables: Set<AnyCancellable> = []
 
     let sessionId: String
@@ -60,12 +73,95 @@ final class TerminalController: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+        connection.$overview
+            .sink { [weak self] overview in
+                guard let self,
+                      let status = overview?.sessions[self.sessionId]?.status
+                else { return }
+                self.sessionStatusChanged(status)
+            }
+            .store(in: &cancellables)
+    }
+
+    private static func isStoppedStatus(_ status: String) -> Bool {
+        status == "stopped" || status == "error"
+    }
+
+    /// Overview/status pushes are the authority on whether the
+    /// session has a live terminal (spec: paused terminal
+    /// correction — never attach a stopped session, attach only
+    /// once status leaves stopped/error).
+    private func sessionStatusChanged(_ status: String) {
+        let previous = sessionStatus
+        sessionStatus = status
+        if Self.isStoppedStatus(status) {
+            if !resuming {
+                enterStopped()
+            }
+        } else if previous.map(Self.isStoppedStatus) ?? isStopped
+                    || awaitingLiveAfterResume {
+            // Became live (resumed here or on the desktop).
+            isStopped = false
+            resuming = false
+            awaitingLiveAfterResume = false
+            resumeError = nil
+            closedReason = nil
+            attachFailed = false
+            if wantsAttach, !attached {
+                attach(control: "take")
+            }
+        }
+    }
+
+    private func enterStopped() {
+        isStopped = true
+        attached = false
+        attachError = nil
+        attachFailed = false
+    }
+
+    /// Resume a stopped session, then wait for the status push
+    /// to turn live before attaching (the resume result itself
+    /// does not trigger attach, per spec).
+    func resume() {
+        guard isStopped, !resuming else { return }
+        resuming = true
+        resumeError = nil
+        wantsAttach = true
+        Task {
+            do {
+                _ = try await connection.request([
+                    "type": "resume",
+                    "session": sessionId,
+                    "cols": max(cols, 20),
+                    "rows": max(rows, 8),
+                ])
+                if let status = sessionStatus,
+                   !Self.isStoppedStatus(status) {
+                    // Status already flipped live before the result.
+                    sessionStatusChanged(status)
+                }
+                // Otherwise stay in resuming until the push;
+                // give up after 30s so the card can retry.
+                Task {
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                    guard resuming else { return }
+                    resuming = false
+                    awaitingLiveAfterResume = false
+                    resumeError = "恢复超时：会话状态未变为运行中"
+                }
+            } catch {
+                resuming = false
+                awaitingLiveAfterResume = false
+                resumeError = "恢复失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+            }
+        }
     }
 
     /// Re-attach after a failure, staying on this screen.
     func retryAttach() {
         attachError = nil
-        closedReason = nil
+        attachFailed = false
         attached = false
         if cols > 0, rows > 0 {
             sizeChanged(cols: cols, rows: rows)
@@ -86,7 +182,11 @@ final class TerminalController: ObservableObject {
                 self?.handleResized(cols: cols, rows: rows, kind: kind, name: name)
             },
             onClosed: { [weak self] reason in
-                self?.closedReason = reason
+                guard let self else { return }
+                self.closedReason = reason
+                // Session stopped mid-view: paused card, no
+                // attach retry loop.
+                if !self.resuming { self.enterStopped() }
             }))
     }
 
@@ -108,7 +208,11 @@ final class TerminalController: ObservableObject {
         self.rows = rows
         if !attached {
             wantsAttach = true
-            attach(control: "take")
+            // Never attach a stopped session or auto-retry a
+            // failed attach on layout size changes.
+            if !isStopped, !attachFailed {
+                attach(control: "take")
+            }
         } else if changed {
             resizeTask?.cancel()
             resizeTask = Task {
@@ -139,12 +243,24 @@ final class TerminalController: ObservableObject {
                     "history": 1000,
                 ])
             } catch {
-                // During a reconnect the request fails as
-                // disconnected; reattachAfterReconnect retries.
-                if connection.state == .connected {
+                attached = false
+                if case .host(let code, _)? =
+                    error as? HostConnection.CompanionError,
+                   code.lowercased() == "notrunning" {
+                    // No live terminal: paused card, no retry.
+                    // If we just resumed, the terminal may lag
+                    // the status push; wait for the next push.
+                    if resuming {
+                        awaitingLiveAfterResume = true
+                    } else {
+                        enterStopped()
+                    }
+                } else if connection.state == .connected {
+                    // During a reconnect the request fails as
+                    // disconnected; reattachAfterReconnect retries.
+                    attachFailed = true
                     attachError = "附加终端失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
                 }
-                attached = false
             }
         }
     }
@@ -153,7 +269,8 @@ final class TerminalController: ObservableObject {
     /// Take control back only if we held it before the drop;
     /// otherwise attach without stealing the size.
     private func reattachAfterReconnect() {
-        guard wantsAttach, !attached, closedReason == nil else { return }
+        attachFailed = false
+        guard wantsAttach, !attached, !isStopped else { return }
         attach(control: controllerKind == "you" ? "take" : "ifFree")
     }
 
@@ -167,7 +284,7 @@ final class TerminalController: ObservableObject {
     }
 
     func input(_ data: Data) {
-        guard attached, closedReason == nil else { return }
+        guard attached, !isStopped else { return }
         connection.send([
             "type": "input",
             "session": sessionId,
