@@ -61,7 +61,7 @@ struct TerminalScreenView: View {
         }
     }
 
-    private func banner(_ text: String, color: Color) -> some View {
+    private func banner(_ text: String, color: SwiftUI.Color) -> some View {
         Text(text)
             .font(.caption)
             .frame(maxWidth: .infinity)

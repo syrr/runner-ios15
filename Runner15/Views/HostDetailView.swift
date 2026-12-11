@@ -140,15 +140,15 @@ struct HostDetailView: View {
         var id: String { sessionId }
     }
 
-    struct Section {
+    struct SessionSection {
         var title: String
         var rows: [Row]
     }
 
     /// Groups sessions by tab then mission, following sidebar order
     /// when present; shells are listed under their tab/mission too.
-    private func sections(_ overview: Overview) -> [Section] {
-        var result: [Section] = []
+    private func sections(_ overview: Overview) -> [SessionSection] {
+        var result: [SessionSection] = []
         var seen = Set<String>()
 
         func row(_ sessionId: String, fallbackTitle: String?) -> Row? {
@@ -177,7 +177,7 @@ struct HostDetailView: View {
                 if let r = row(sessionId, fallbackTitle: "Shell") { rows.append(r) }
             }
             if !rows.isEmpty {
-                result.append(Section(
+                result.append(SessionSection(
                     title: tab.name ?? rows.first?.title ?? "标签页",
                     rows: rows))
             }
@@ -197,7 +197,7 @@ struct HostDetailView: View {
                 ? ""
                 : " · \(mission.asks.count) 个待回答"
             if !rows.isEmpty {
-                result.append(Section(
+                result.append(SessionSection(
                     title: "\(mission.title)\(asks)",
                     rows: rows))
             }
@@ -229,7 +229,7 @@ struct HostDetailView: View {
             row($0, fallbackTitle: nil)
         }
         if !rest.isEmpty {
-            result.append(Section(title: "其他会话", rows: rest))
+            result.append(SessionSection(title: "其他会话", rows: rest))
         }
         return result
     }
