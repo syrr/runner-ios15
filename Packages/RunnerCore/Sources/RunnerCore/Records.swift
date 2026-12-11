@@ -26,7 +26,7 @@ public struct Records {
         guard message.count <= Self.maxMessageSize else {
             throw ChannelError.badHandshake
         }
-        outgoing.append(message)
+        outgoing.append(Data(message))
     }
 
     /// Produces the next channel frame to send, if credit allows.

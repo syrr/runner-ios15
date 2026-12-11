@@ -280,7 +280,8 @@ struct NoiseHandshake {
         return out
     }
 
-    mutating func readMessage(_ message: Data) throws -> Data {
+    mutating func readMessage(_ rawMessage: Data) throws -> Data {
+        let message = Data(rawMessage)
         guard messageIndex < messagePatterns.count else {
             throw ChannelError.badHandshake
         }
