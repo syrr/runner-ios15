@@ -26,10 +26,10 @@ struct HostListView: View {
                             NavigationLink {
                                 HostDetailView(host: host, credential: credential)
                             } label: {
-                                HostRow(host: host)
+                                HostRow(host: host, presenceConnected: appState.presenceConnected)
                             }
                         } else {
-                            HostRow(host: host)
+                            HostRow(host: host, presenceConnected: appState.presenceConnected)
                         }
                     }
                 }
@@ -94,11 +94,18 @@ struct HostListView: View {
 
 private struct HostRow: View {
     let host: ComputerHost
+    /// This device is online exactly while its presence connection
+    /// is up, whatever the last directory fetch said.
+    var presenceConnected = false
+
+    private var isOnline: Bool {
+        host.isOnline || (host.isSelfHost && presenceConnected)
+    }
 
     var body: some View {
         HStack(spacing: 12) {
             Circle()
-                .fill(host.isOnline ? Color.green : Color.gray)
+                .fill(isOnline ? Color.green : Color.gray)
                 .frame(width: 10, height: 10)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -114,16 +121,16 @@ private struct HostRow: View {
                 Text(detailLine)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                if !host.isOnline, let lastSeen = host.lastSeenAt {
+                if !isOnline, let lastSeen = host.lastSeenAt {
                     Text("上次在线 \(lastSeen)")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
             }
             Spacer()
-            Text(host.isOnline ? "在线" : "离线")
+            Text(isOnline ? "在线" : "离线")
                 .font(.caption)
-                .foregroundColor(host.isOnline ? .green : .secondary)
+                .foregroundColor(isOnline ? .green : .secondary)
         }
         .padding(.vertical, 2)
     }

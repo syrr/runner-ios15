@@ -145,7 +145,8 @@ final class EnrollmentModel: ObservableObject {
                     phase = .activating
                     // Must complete first /relay/host welcome before the
                     // claim deadline or the enrollment is reclaimed.
-                    try await ActivationService.activate(credential: credential)
+                    // The connection then stays open as presence.
+                    try await appState.presence.activate(credential: credential)
                     appState.saveEnrollment(Enrollment(hostId: hostId,
                                                        credential: credential,
                                                        account: account))

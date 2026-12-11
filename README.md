@@ -49,6 +49,8 @@ swift-sodium 的 Clibsodium（ristretto255）。身份密钥、注册 credential
   hostname / osVersion / runnerVersion 如实上报。
 - 官方服务为 private beta，客户端接口并非对第三方承诺的 API，
   可能随时变更或停止对非官方客户端的支持。
+- app 在前台时保持 /relay/host 在线连接，hub 中本设备显示在线；
+  切到后台即断开显示离线（iOS 不允许后台常驻连接）。
 - 已知限制：仅 relay 路由（无 Tailscale 直连）；不含新建会话/任务、
   mission feed 回复、文件浏览等桌面功能；终端尺寸由手机接管时会改变
   主机端 PTY 尺寸（桌面会显示远程控制提示）。
