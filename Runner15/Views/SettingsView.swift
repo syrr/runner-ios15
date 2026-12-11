@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @State private var showSignOutConfirm = false
+    @AppStorage("terminalFontSize") private var fontSize = 13.0
 
     var body: some View {
         List {
@@ -21,6 +22,16 @@ struct SettingsView: View {
                     Text(appState.presenceConnected ? "在线" : "离线")
                         .foregroundColor(
                             appState.presenceConnected ? .green : .secondary)
+                }
+            }
+            Section(header: Text("终端")) {
+                Stepper(value: $fontSize, in: 9...22, step: 1) {
+                    HStack {
+                        Text("终端字号")
+                        Spacer()
+                        Text("\(Int(fontSize))")
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
             Section(header: Text("关于")) {
