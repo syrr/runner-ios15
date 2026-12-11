@@ -10,7 +10,6 @@ struct TerminalScreenView: View {
     @ObservedObject var model: AccordionModel
     @AppStorage("terminalFontSize") private var fontSize = 13.0
     @State private var drawerOpen = false
-    @State private var pinchBase: Double?
 
     private var connection: HostConnection? { model.terminalConnection }
     private var sessionId: String? { model.terminalSessionId }
@@ -58,7 +57,6 @@ struct TerminalScreenView: View {
                     .transition(.move(edge: .leading))
             }
         }
-        .simultaneousGesture(pinchGesture)
         .navigationBarBackButtonHidden(true)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
@@ -98,17 +96,6 @@ struct TerminalScreenView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
-    }
-
-    private var pinchGesture: some Gesture {
-        MagnificationGesture()
-            .onChanged { scale in
-                if pinchBase == nil { pinchBase = fontSize }
-                if let base = pinchBase {
-                    fontSize = min(22, max(9, (base * scale * 2).rounded() / 2))
-                }
-            }
-            .onEnded { _ in pinchBase = nil }
     }
 
     private func closeDrawer() {
@@ -182,7 +169,8 @@ private struct TerminalPage: View {
                 .background(Color.yellow.opacity(0.2))
             }
             ZStack {
-                TerminalRepresentable(controller: controller, fontSize: fontSize)
+                TerminalRepresentable(controller: controller, fontSize: fontSize,
+                                     onFontSizeChange: { fontSize = $0 })
                     .ignoresSafeArea(.container, edges: .bottom)
                 if controller.isStopped {
                     stoppedCard
@@ -276,6 +264,7 @@ private struct TerminalPage: View {
 private struct TerminalRepresentable: UIViewRepresentable {
     @ObservedObject var controller: TerminalController
     var fontSize: Double
+    var onFontSizeChange: (Double) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(controller: controller)
@@ -289,6 +278,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
 
     func updateUIView(_ container: TerminalContainerView, context: Context) {
         context.coordinator.fontSize = fontSize
+        context.coordinator.onFontSizeChange = onFontSizeChange
         context.coordinator.syncGeneration(container)
         context.coordinator.applyFont(container)
         if controller.isStopped {
@@ -297,10 +287,19 @@ private struct TerminalRepresentable: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, TerminalViewDelegate {
+    final class Coordinator: NSObject, TerminalViewDelegate,
+        UIGestureRecognizerDelegate {
         private let controller: TerminalController
         private var generation = -1
         var fontSize: Double = 13
+        var onFontSizeChange: ((Double) -> Void)?
+        // Two-finger gesture arbitration: whichever signal moves
+        // first wins — scale change = pinch font, same-direction
+        // translation = scrollback pan.
+        private enum TwoFingerMode { case undecided, pinch, scroll }
+        private var twoFingerMode: TwoFingerMode = .undecided
+        private var pinchBase: Double?
+        private var scrollRemainder: CGFloat = 0
 
         func applyFont(_ container: TerminalContainerView) {
             guard let terminal = container.terminalView else { return }
@@ -333,8 +332,96 @@ private struct TerminalRepresentable: UIViewRepresentable {
                 send: { [weak controller] data in controller?.input(data) })
             container.install(terminal)
             controller.terminalView = terminal
+            installTwoFingerGestures(on: terminal)
             if (wasFirstResponder || generation == 0), !controller.isStopped {
                 DispatchQueue.main.async { terminal.becomeFirstResponder() }
+            }
+        }
+
+        // MARK: Two-finger pinch (font) vs pan (scrollback)
+
+        private func installTwoFingerGestures(on terminal: TerminalView) {
+            // Keep the scroll view's own pan single-finger so the
+            // two-finger pan below is not stolen.
+            terminal.panGestureRecognizer.maximumNumberOfTouches = 1
+            let pinch = UIPinchGestureRecognizer(
+                target: self, action: #selector(handlePinch(_:)))
+            pinch.delegate = self
+            terminal.addGestureRecognizer(pinch)
+            let pan = UIPanGestureRecognizer(
+                target: self, action: #selector(handleTwoFingerPan(_:)))
+            pan.minimumNumberOfTouches = 2
+            pan.maximumNumberOfTouches = 2
+            pan.delegate = self
+            terminal.addGestureRecognizer(pan)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                pinchBase = fontSize
+            case .changed:
+                if twoFingerMode == .undecided,
+                   abs(gesture.scale - 1) > 0.06 {
+                    twoFingerMode = .pinch
+                }
+                guard twoFingerMode == .pinch, let base = pinchBase
+                else { return }
+                let size = min(22, max(9,
+                    (base * Double(gesture.scale) * 2).rounded() / 2))
+                onFontSizeChange?(size)
+            case .ended, .cancelled, .failed:
+                pinchBase = nil
+                if twoFingerMode == .pinch { twoFingerMode = .undecided }
+            default:
+                break
+            }
+        }
+
+        @objc private func handleTwoFingerPan(
+            _ gesture: UIPanGestureRecognizer
+        ) {
+            guard let terminal = gesture.view as? TerminalView else { return }
+            switch gesture.state {
+            case .began:
+                scrollRemainder = 0
+            case .changed:
+                let translation = gesture.translation(in: terminal)
+                if twoFingerMode == .undecided,
+                   abs(translation.y) > 12,
+                   abs(translation.y) > abs(translation.x) {
+                    twoFingerMode = .scroll
+                }
+                guard twoFingerMode == .scroll else { return }
+                // Alternate screen (full-screen TUI) has no
+                // scrollback; do nothing there rather than
+                // injecting wheel/arrow sequences.
+                guard !terminal.getTerminal().isDisplayBufferAlternate
+                else { return }
+                let lineHeight = max(terminal.font.lineHeight, 1)
+                scrollRemainder += translation.y
+                gesture.setTranslation(.zero, in: terminal)
+                let lines = Int(scrollRemainder / lineHeight)
+                guard lines != 0 else { return }
+                scrollRemainder -= CGFloat(lines) * lineHeight
+                // Fingers down reveals history; up returns.
+                if lines > 0 {
+                    terminal.scrollUp(lines: lines)
+                } else {
+                    terminal.scrollDown(lines: -lines)
+                }
+            case .ended, .cancelled, .failed:
+                scrollRemainder = 0
+                if twoFingerMode == .scroll { twoFingerMode = .undecided }
+            default:
+                break
             }
         }
 
