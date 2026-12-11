@@ -194,8 +194,9 @@ struct SessionRow: View {
                 .frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.title)
+                    .font(.body.weight(
+                        entry.status == "needsYou" ? .semibold : .regular))
                     .lineLimit(1)
-                    .fontWeight(entry.status == "needsYou" ? .semibold : .regular)
                 if !entry.detail.isEmpty {
                     Text(entry.detail)
                         .font(.caption)
@@ -210,8 +211,8 @@ struct SessionRow: View {
                     .frame(width: 8, height: 8)
             }
             Text(statusText)
-                .font(.caption)
-                .fontWeight(entry.status == "needsYou" ? .bold : .regular)
+                .font(.caption.weight(
+                    entry.status == "needsYou" ? .bold : .regular))
                 .foregroundColor(entry.status == "needsYou" ? .orange : .secondary)
         }
         .padding(.vertical, 2)

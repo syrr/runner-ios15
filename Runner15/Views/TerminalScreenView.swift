@@ -195,7 +195,7 @@ struct TerminalScreenView: View {
                     .fill(host.isOnline ? Color.green : Color.gray)
                     .frame(width: 9, height: 9)
                 Text(host.name)
-                    .fontWeight(isCurrent ? .semibold : .regular)
+                    .font(.body.weight(isCurrent ? .semibold : .regular))
                     .lineLimit(1)
                 if attention > 0 {
                     Text("\(attention) 待处理")
