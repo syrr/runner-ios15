@@ -1,0 +1,261 @@
+import SwiftTerm
+import SwiftUI
+import UIKit
+
+struct TerminalScreenView: View {
+    @StateObject private var controller: TerminalController
+    let title: String
+
+    init(sessionId: String, title: String, connection: HostConnection) {
+        _controller = StateObject(wrappedValue: TerminalController(
+            sessionId: sessionId, connection: connection))
+        self.title = title
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let closedReason = controller.closedReason {
+                banner("会话已结束（\(closedText(closedReason))）", color: .orange)
+            } else if let attachError = controller.attachError {
+                banner(attachError, color: .red)
+            } else if controller.controllerKind != "you" {
+                HStack {
+                    Text(controllerText)
+                        .font(.caption)
+                    Spacer()
+                    Button("接管尺寸") { controller.takeControl() }
+                        .font(.caption)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.yellow.opacity(0.2))
+            }
+            TerminalRepresentable(controller: controller)
+                .ignoresSafeArea(.container, edges: .bottom)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { controller.start() }
+        .onDisappear { controller.stop() }
+    }
+
+    private var controllerText: String {
+        switch controller.controllerKind {
+        case "desktop":
+            return "终端尺寸由主机桌面控制"
+        case "browser":
+            return "终端尺寸由 \(controller.controllerName ?? "其他设备") 控制"
+        case "none":
+            return "终端尺寸无人控制"
+        default:
+            return "终端尺寸由其他端控制"
+        }
+    }
+
+    private func closedText(_ reason: String) -> String {
+        switch reason {
+        case "exited": return "进程已退出"
+        case "stopped": return "已停止"
+        case "archived": return "已归档"
+        default: return reason
+        }
+    }
+
+    private func banner(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(color.opacity(0.2))
+    }
+}
+
+/// SwiftTerm view host. Rebuilds the TerminalView when the controller
+/// bumps `generation` (snapshot replay into a fresh emulator).
+private struct TerminalRepresentable: UIViewRepresentable {
+    @ObservedObject var controller: TerminalController
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller)
+    }
+
+    func makeUIView(context: Context) -> TerminalContainerView {
+        let container = TerminalContainerView()
+        context.coordinator.attach(to: container)
+        return container
+    }
+
+    func updateUIView(_ container: TerminalContainerView, context: Context) {
+        context.coordinator.syncGeneration(container)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, TerminalViewDelegate {
+        private let controller: TerminalController
+        private var generation = -1
+
+        init(controller: TerminalController) {
+            self.controller = controller
+        }
+
+        func attach(to container: TerminalContainerView) {
+            syncGeneration(container)
+        }
+
+        func syncGeneration(_ container: TerminalContainerView) {
+            guard generation != controller.generation else { return }
+            generation = controller.generation
+            let wasFirstResponder = container.terminalView?.isFirstResponder ?? false
+            let terminal = TerminalView(
+                frame: container.bounds,
+                font: UIFont.monospacedSystemFont(ofSize: 13, weight: .regular))
+            terminal.terminalDelegate = self
+            terminal.nativeBackgroundColor = .black
+            terminal.nativeForegroundColor = .white
+            terminal.inputAccessoryView = ShortcutBar(
+                terminalView: terminal,
+                send: { [weak controller] data in controller?.input(data) })
+            container.install(terminal)
+            controller.terminalView = terminal
+            if wasFirstResponder || generation == 0 {
+                DispatchQueue.main.async { terminal.becomeFirstResponder() }
+            }
+        }
+
+        // MARK: TerminalViewDelegate
+
+        func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+            controller.sizeChanged(cols: newCols, rows: newRows)
+        }
+
+        func send(source: TerminalView, data: ArraySlice<UInt8>) {
+            controller.input(Data(data))
+        }
+
+        func setTerminalTitle(source: TerminalView, title: String) {}
+        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+        func scrolled(source: TerminalView, position: Double) {}
+        func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+            if let url = URL(string: link) {
+                UIApplication.shared.open(url)
+            }
+        }
+        func bell(source: TerminalView) {}
+        func clipboardCopy(source: TerminalView, content: Data) {
+            UIPasteboard.general.string = String(decoding: content, as: UTF8.self)
+        }
+        func clipboardRead(source: TerminalView) -> Data? { nil }
+        func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+    }
+}
+
+private final class TerminalContainerView: UIView {
+    private(set) var terminalView: TerminalView?
+
+    func install(_ terminal: TerminalView) {
+        terminalView?.removeFromSuperview()
+        terminalView = terminal
+        terminal.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(terminal)
+        NSLayoutConstraint.activate([
+            terminal.leadingAnchor.constraint(equalTo: leadingAnchor),
+            terminal.trailingAnchor.constraint(equalTo: trailingAnchor),
+            terminal.topAnchor.constraint(equalTo: topAnchor),
+            terminal.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        backgroundColor = .black
+    }
+}
+
+/// Shortcut bar above the soft keyboard: Esc, Tab, Ctrl (one-shot
+/// modifier via SwiftTerm's controlModifier), arrows, Ctrl+C,
+/// keyboard dismiss.
+private final class ShortcutBar: UIView {
+    private weak var terminalView: TerminalView?
+    private let send: (Data) -> Void
+    private var ctrlButton: UIButton?
+
+    init(terminalView: TerminalView, send: @escaping (Data) -> Void) {
+        self.terminalView = terminalView
+        self.send = send
+        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 44))
+        backgroundColor = UIColor.secondarySystemBackground
+        autoresizingMask = .flexibleWidth
+
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.distribution = .fillEqually
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+        ])
+
+        stack.addArrangedSubview(button("Esc") { [weak self] in
+            self?.send(Data([0x1B]))
+        })
+        stack.addArrangedSubview(button("Tab") { [weak self] in
+            self?.send(Data([0x09]))
+        })
+        let ctrl = button("Ctrl") { [weak self] in
+            guard let self, let terminalView = self.terminalView else { return }
+            terminalView.controlModifier.toggle()
+            self.refreshCtrl()
+        }
+        ctrlButton = ctrl
+        stack.addArrangedSubview(ctrl)
+        stack.addArrangedSubview(button("←") { [weak self] in
+            self?.send(Data("\u{1B}[D".utf8))
+        })
+        stack.addArrangedSubview(button("↑") { [weak self] in
+            self?.send(Data("\u{1B}[A".utf8))
+        })
+        stack.addArrangedSubview(button("↓") { [weak self] in
+            self?.send(Data("\u{1B}[B".utf8))
+        })
+        stack.addArrangedSubview(button("→") { [weak self] in
+            self?.send(Data("\u{1B}[C".utf8))
+        })
+        stack.addArrangedSubview(button("^C") { [weak self] in
+            self?.send(Data([0x03]))
+        })
+        stack.addArrangedSubview(button("⌄") { [weak self] in
+            self?.terminalView?.resignFirstResponder()
+        })
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(ctrlReset),
+            name: .terminalViewControlModifierReset,
+            object: terminalView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func ctrlReset() {
+        refreshCtrl()
+    }
+
+    private func refreshCtrl() {
+        let active = terminalView?.controlModifier ?? false
+        ctrlButton?.backgroundColor = active
+            ? UIColor.systemBlue
+            : UIColor.tertiarySystemBackground
+        ctrlButton?.setTitleColor(active ? .white : .label, for: .normal)
+    }
+
+    private func button(_ title: String, action: @escaping () -> Void) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(title, for: .normal)
+        button.titleLabel?.font = .monospacedSystemFont(ofSize: 15, weight: .medium)
+        button.backgroundColor = UIColor.tertiarySystemBackground
+        button.layer.cornerRadius = 6
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return button
+    }
+}

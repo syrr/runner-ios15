@@ -17,7 +17,7 @@ struct RunnerAPI {
             platform: "linux", // service only accepts macos/windows/linux
             arch: "arm64",
             osVersion: "iOS \(device.systemVersion)",
-            runnerVersion: "0.1.0"
+            runnerVersion: "0.2.0"
         )
     }
 

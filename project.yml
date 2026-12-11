@@ -4,12 +4,23 @@ options:
   deploymentTarget:
     iOS: "15.0"
   createIntermediateGroups: true
+packages:
+  RunnerCore:
+    path: Packages/RunnerCore
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.21.0
 targets:
   Runner15:
     type: application
     platform: iOS
     sources:
       - path: Runner15
+    dependencies:
+      - package: RunnerCore
+        product: RunnerCore
+      - package: SwiftTerm
+        product: SwiftTerm
     info:
       path: Runner15/Info.plist
       properties:
@@ -25,8 +36,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.syrr.runner15
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"

@@ -4,10 +4,22 @@
 协议依据官方桌面端仓库 [yicheng47/runner](https://github.com/yicheng47/runner)（MIT）
 公开的远程协议规格 `docs/features/archive/836-web-remote-control.md`。
 
-## 功能进度
+## 功能
 
-- **M1（当前）**：账号注册（设备码流程，浏览器批准）、节点列表查看、下拉刷新、注销。
-- M2（计划）：PIN 配对（CPace + Noise）、会话列表、终端对话。
+- **账号接入**：设备码注册（浏览器批准）、节点列表查看、下拉刷新、注销。
+- **节点切换**：点在线节点经 relay 连接（`/relay/client`）。
+- **PIN 配对**：首次连接某节点输入主机 6 位 PIN，CPace
+  （ristretto255-SHA512）+ Noise XXpsk3 握手；之后 Noise IK 重连。
+  每个节点一对客户端密钥，按节点指纹存 Keychain；主机端可在设备列表撤销。
+- **会话列表/切换**：companion protocol v1 overview，按标签页/任务分组，
+  实时状态与未读标记。
+- **会话对话（终端）**：SwiftTerm 渲染，attach 快照（含 REP 续接语义）+
+  实时输出，软键盘输入与快捷键栏（Esc/Tab/Ctrl/方向键/^C），
+  手机接管终端尺寸，桌面接管时显示提示并可重新接管。
+
+配对加密与 companion 解码在本地包 `Packages/RunnerCore`，CI 用官方
+channel golden vectors（`runner-core/src/companion/channel/vectors/`）
+对拍 CPace、Noise 握手帧与 records。
 
 ## 安装
 
@@ -23,10 +35,12 @@ CI 产出未签名 IPA（GitHub Actions artifact `Runner15-ipa`），用
 brew install xcodegen
 xcodegen generate
 open Runner15.xcodeproj
+swift test --package-path Packages/RunnerCore
 ```
 
-Deployment target iOS 15.0，Swift + SwiftUI，无第三方依赖。
-身份密钥与注册 credential 存于 Keychain。
+Deployment target iOS 15.0，Swift + SwiftUI。依赖：SwiftTerm（终端渲染）、
+swift-sodium 的 Clibsodium（ristretto255）。身份密钥、注册 credential 与
+配对密钥存于 Keychain。
 
 ## 说明
 
@@ -35,3 +49,6 @@ Deployment target iOS 15.0，Swift + SwiftUI，无第三方依赖。
   hostname / osVersion / runnerVersion 如实上报。
 - 官方服务为 private beta，客户端接口并非对第三方承诺的 API，
   可能随时变更或停止对非官方客户端的支持。
+- 已知限制：仅 relay 路由（无 Tailscale 直连）；不含新建会话/任务、
+  mission feed 回复、文件浏览等桌面功能；终端尺寸由手机接管时会改变
+  主机端 PTY 尺寸（桌面会显示远程控制提示）。

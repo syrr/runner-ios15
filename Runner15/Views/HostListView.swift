@@ -21,7 +21,16 @@ struct HostListView: View {
                         Text("暂无节点").foregroundColor(.secondary)
                     }
                     ForEach(hosts) { host in
-                        HostRow(host: host)
+                        if host.isOnline, !host.isSelfHost,
+                           let credential = appState.enrollment?.credential {
+                            NavigationLink {
+                                HostDetailView(host: host, credential: credential)
+                            } label: {
+                                HostRow(host: host)
+                            }
+                        } else {
+                            HostRow(host: host)
+                        }
                     }
                 }
             }
