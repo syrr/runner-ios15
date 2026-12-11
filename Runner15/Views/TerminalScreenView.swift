@@ -1,16 +1,242 @@
+import RunnerCore
 import SwiftTerm
 import SwiftUI
 import UIKit
 
+/// Terminal screen with a drawer: swipe from the left edge (or the
+/// toolbar button) to reveal nodes + this node's sessions, tap to
+/// switch. Pinch adjusts font size; screen stays awake here.
 struct TerminalScreenView: View {
-    @StateObject private var controller: TerminalController
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.presentationMode) private var presentationMode
+    @ObservedObject var connection: HostConnection
     @AppStorage("terminalFontSize") private var fontSize = 13.0
-    let title: String
+    @State private var currentSessionId: String
+    @State private var drawerOpen = false
+    @State private var pinchBase: Double?
+    private let hosts: [ComputerHost]
+    private let onSwitchHost: (ComputerHost) -> Void
 
-    init(sessionId: String, title: String, connection: HostConnection) {
+    init(initialSessionId: String, hosts: [ComputerHost],
+         connection: HostConnection,
+         onSwitchHost: @escaping (ComputerHost) -> Void) {
+        _currentSessionId = State(initialValue: initialSessionId)
+        self.hosts = hosts
+        self.connection = connection
+        self.onSwitchHost = onSwitchHost
+    }
+
+    private var entries: [SessionEntry] {
+        connection.overview?.orderedSessions() ?? []
+    }
+
+    private var currentTitle: String {
+        entries.first { $0.sessionId == currentSessionId }?.title ?? "终端"
+    }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            TerminalPage(sessionId: currentSessionId, connection: connection,
+                         fontSize: $fontSize)
+                .id(currentSessionId)
+
+            // Left-edge swipe target to pull the drawer out. Narrow
+            // so terminal scrolling/selection elsewhere is untouched.
+            Color.clear
+                .frame(width: 20)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 15)
+                        .onEnded { value in
+                            if value.translation.width > 45,
+                               abs(value.translation.width)
+                                   > abs(value.translation.height) * 1.5 {
+                                withAnimation(.easeOut(duration: 0.25)) {
+                                    drawerOpen = true
+                                }
+                            }
+                        })
+
+            if drawerOpen {
+                Color.black.opacity(0.45)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeDrawer() }
+                    .transition(.opacity)
+                drawer
+                    .transition(.move(edge: .leading))
+            }
+        }
+        .simultaneousGesture(pinchGesture)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        drawerOpen.toggle()
+                    }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                }
+            }
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    fontSize = max(9, fontSize - 1)
+                } label: {
+                    Image(systemName: "textformat.size.smaller")
+                }
+                Button {
+                    fontSize = min(22, fontSize + 1)
+                } label: {
+                    Image(systemName: "textformat.size.larger")
+                }
+            }
+        }
+        .navigationTitle(currentTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+
+    private var pinchGesture: some Gesture {
+        MagnificationGesture()
+            .onChanged { scale in
+                if pinchBase == nil { pinchBase = fontSize }
+                if let base = pinchBase {
+                    fontSize = min(22, max(9, (base * scale * 2).rounded() / 2))
+                }
+            }
+            .onEnded { _ in pinchBase = nil }
+    }
+
+    private func closeDrawer() {
+        withAnimation(.easeOut(duration: 0.25)) { drawerOpen = false }
+    }
+
+    // MARK: Drawer
+
+    private var drawer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("节点")
+                .font(.caption.bold())
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 6)
+            ForEach(hosts.filter { !$0.isSelfHost }) { host in
+                drawerHostRow(host)
+            }
+            Divider().padding(.vertical, 8)
+            Text("\(connection.host.name) 的会话")
+                .font(.caption.bold())
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 6)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(entries) { entry in
+                        Button {
+                            currentSessionId = entry.sessionId
+                            closeDrawer()
+                        } label: {
+                            SessionRow(
+                                entry: entry,
+                                isCurrent: entry.sessionId == currentSessionId)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    entry.sessionId == currentSessionId
+                                        ? Color.accentColor.opacity(0.15)
+                                        : Color.clear)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if entries.isEmpty {
+                        Text("暂无会话")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 14)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(width: min(310, UIScreen.main.bounds.width * 0.82))
+        .frame(maxHeight: .infinity)
+        .background(Color(UIColor.systemBackground))
+        .shadow(color: .black.opacity(0.3), radius: 12, x: 4)
+        .gesture(
+            DragGesture(minimumDistance: 20)
+                .onEnded { value in
+                    if value.translation.width < -45,
+                       abs(value.translation.width)
+                           > abs(value.translation.height) * 1.5 {
+                        closeDrawer()
+                    }
+                })
+    }
+
+    @ViewBuilder
+    private func drawerHostRow(_ host: ComputerHost) -> some View {
+        let isCurrent = host.id == connection.host.id
+        let attention = appState.attention.counts[host.id] ?? 0
+        Button {
+            guard !isCurrent else { closeDrawer(); return }
+            // Pop the terminal first, then switch the detail screen
+            // to the other node (unpaired nodes show the PIN form).
+            closeDrawer()
+            presentationMode.wrappedValue.dismiss()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                onSwitchHost(host)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(host.isOnline ? Color.green : Color.gray)
+                    .frame(width: 9, height: 9)
+                Text(host.name)
+                    .fontWeight(isCurrent ? .semibold : .regular)
+                    .lineLimit(1)
+                if attention > 0 {
+                    Text("\(attention) 待处理")
+                        .font(.caption2.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.orange)
+                        .cornerRadius(8)
+                }
+                Spacer()
+                if isCurrent {
+                    Image(systemName: "checkmark")
+                        .font(.caption.bold())
+                        .foregroundColor(.accentColor)
+                } else if PairingStore.load(for: host) == nil {
+                    Image(systemName: "lock")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isCurrent ? Color.accentColor.opacity(0.12) : Color.clear)
+            .opacity(host.isOnline ? 1 : 0.45)
+        }
+        .buttonStyle(.plain)
+        .disabled(!host.isOnline)
+    }
+}
+
+/// One attached terminal: banners + SwiftTerm view.
+private struct TerminalPage: View {
+    @StateObject private var controller: TerminalController
+    @Binding var fontSize: Double
+
+    init(sessionId: String, connection: HostConnection,
+         fontSize: Binding<Double>) {
         _controller = StateObject(wrappedValue: TerminalController(
             sessionId: sessionId, connection: connection))
-        self.title = title
+        _fontSize = fontSize
     }
 
     var body: some View {
@@ -44,22 +270,6 @@ struct TerminalScreenView: View {
             TerminalRepresentable(controller: controller, fontSize: fontSize)
                 .ignoresSafeArea(.container, edges: .bottom)
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    fontSize = max(9, fontSize - 1)
-                } label: {
-                    Image(systemName: "textformat.size.smaller")
-                }
-                Button {
-                    fontSize = min(22, fontSize + 1)
-                } label: {
-                    Image(systemName: "textformat.size.larger")
-                }
-            }
-        }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear { controller.start() }
         .onDisappear { controller.stop() }
     }

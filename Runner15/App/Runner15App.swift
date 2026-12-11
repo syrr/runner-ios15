@@ -21,8 +21,10 @@ struct Runner15App: App {
                 switch phase {
                 case .active:
                     appState.presence.resume()
+                    appState.attention.resume()
                 case .background:
                     appState.presence.pause()
+                    appState.attention.stopAll()
                 default:
                     break
                 }

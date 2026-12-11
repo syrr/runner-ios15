@@ -15,6 +15,8 @@ final class HostConnection: ObservableObject {
         case needsPin(message: String?)
         case pairing
         case connected
+        /// Channel dropped; retrying with backoff (attempt count).
+        case reconnecting(Int)
         case failed(String)
         case closed
     }
@@ -34,6 +36,16 @@ final class HostConnection: ObservableObject {
     private var pending: [Int: CheckedContinuation<Data?, Error>] = [:]
     private var terminalSinks: [String: TerminalSink] = [:]
     private var pairingInFlight: PairedHost?
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempt = 0
+    private var stoppedByUser = false
+    /// Main (foreground) connection only: vibrate when a session
+    /// newly needs the person. Follow connections leave this off.
+    var hapticsEnabled = false
+    private var lastAttentionCount = 0
+    private var lastHapticAt = Date.distantPast
+
+    var attentionCount: Int { overview?.attentionCount ?? 0 }
 
     struct TerminalSink {
         var onSnapshot: (Int, Int, Int, Data, Bool, String?, Int) -> Void
@@ -50,6 +62,7 @@ final class HostConnection: ObservableObject {
     deinit {
         // Popped from navigation for real (pushing a terminal keeps
         // this alive via the host screen's StateObject).
+        reconnectTask?.cancel()
         receiveTask?.cancel()
         socket?.cancel(with: .normalClosure, reason: nil)
     }
@@ -59,13 +72,21 @@ final class HostConnection: ObservableObject {
     // MARK: Lifecycle
 
     /// Connects with the saved pairing, or asks for a PIN first.
+    /// Network failures retry automatically with backoff until the
+    /// screen goes away or the host asks for pairing again.
     func connect() async {
         guard state == .idle || isFailedOrClosed else { return }
+        stoppedByUser = false
+        reconnectAttempt = 0
+        await attemptConnect()
+    }
+
+    private func attemptConnect() async {
         guard let pairing = PairingStore.load(for: host) else {
             state = .needsPin(message: nil)
             return
         }
-        state = .connecting
+        if reconnectAttempt == 0 { state = .connecting }
         do {
             let socket = try openSocket()
             var client: ConnectClient
@@ -80,8 +101,26 @@ final class HostConnection: ObservableObject {
         } catch let error as ChannelError {
             handleChannelError(error, duringPairing: false)
         } catch {
-            state = .failed("连接失败：\(error.localizedDescription)")
             teardownSocket()
+            scheduleReconnect()
+        }
+    }
+
+    /// Exponential backoff with jitter, capped at 60s. Keeps
+    /// retrying while this connection object lives; pairing
+    /// problems (unknownDevice etc.) do not come through here.
+    private func scheduleReconnect() {
+        guard !stoppedByUser else { return }
+        reconnectAttempt += 1
+        state = .reconnecting(reconnectAttempt)
+        let attempt = reconnectAttempt
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            let base = min(60.0, pow(2.0, Double(attempt - 1)))
+            let delay = base * (0.5 + 0.5 * Double.random(in: 0...1))
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled, !self.stoppedByUser else { return }
+            await self.attemptConnect()
         }
     }
 
@@ -89,6 +128,8 @@ final class HostConnection: ObservableObject {
     /// The new pairing is saved only after the first data frame
     /// (companion welcome) decrypts, per spec.
     func pair(pin: String) async {
+        stoppedByUser = false
+        reconnectAttempt = 0
         state = .pairing
         do {
             let clientKey = Curve25519.KeyAgreement.PrivateKey()
@@ -124,6 +165,9 @@ final class HostConnection: ObservableObject {
     }
 
     func disconnect() {
+        stoppedByUser = true
+        reconnectTask?.cancel()
+        reconnectTask = nil
         receiveTask?.cancel()
         receiveTask = nil
         teardownSocket()
@@ -161,16 +205,22 @@ final class HostConnection: ObservableObject {
             case "unknownDevice":
                 state = .needsPin(message: "主机不认识本设备（可能已被撤销或主机身份已重置）。确认主机指纹后可重新配对。")
             case "busy":
-                state = .failed("主机连接数已满，请稍后再试。")
+                if duringPairing {
+                    state = .failed("主机连接数已满，请稍后再试。")
+                } else {
+                    scheduleReconnect()
+                }
             default:
                 state = duringPairing
                     ? .needsPin(message: "配对被主机拒绝（\(reason)）。")
                     : .failed("连接被主机拒绝（\(reason)）。")
             }
         case .badHandshake:
-            state = duringPairing
-                ? .needsPin(message: "配对握手失败，请重试。")
-                : .failed("连接握手失败。")
+            if duringPairing {
+                state = .needsPin(message: "配对握手失败，请重试。")
+            } else {
+                scheduleReconnect()
+            }
         }
     }
 
@@ -230,7 +280,7 @@ final class HostConnection: ObservableObject {
             "type": "hello",
             "versions": [1],
             "client": "ios",
-            "build": "Runner15-0.2.0",
+            "build": "Runner15-0.3.0",
         ])
         try await drainOutgoing()
 
@@ -257,12 +307,14 @@ final class HostConnection: ObservableObject {
             PairingStore.save(pairing, for: host)
             pairingInFlight = nil
         }
+        reconnectAttempt = 0
         state = .connected
         startReceiveLoop(socket)
         // Initial overview; pushes keep it current afterwards.
         if let data = try? await request(["type": "overview"]),
            let overview = try? JSONDecoder().decode(Overview.self, from: data) {
             self.overview = overview
+            lastAttentionCount = overview.attentionCount
         }
     }
 
@@ -280,13 +332,17 @@ final class HostConnection: ObservableObject {
                     try await self.drainOutgoing()
                 } catch {
                     guard let self, !Task.isCancelled else { return }
-                    if self.state == .connected {
-                        self.state = .failed("连接已断开：\(error.localizedDescription)")
-                    }
                     for continuation in self.pending.values {
                         continuation.resume(throwing: CompanionError.disconnected)
                     }
                     self.pending = [:]
+                    self.teardownSocket()
+                    self.records = nil
+                    if self.stoppedByUser {
+                        if self.state == .connected { self.state = .closed }
+                    } else {
+                        self.scheduleReconnect()
+                    }
                     return
                 }
             }
@@ -373,6 +429,7 @@ final class HostConnection: ObservableObject {
             switch push {
             case .overview(let overview):
                 self.overview = overview
+                checkAttentionHaptic()
             case .status(let session, let status, let reason, let unread):
                 if var overview, var info = overview.sessions[session] {
                     info.status = status
@@ -380,6 +437,7 @@ final class HostConnection: ObservableObject {
                     info.unread = unread
                     overview.sessions[session] = info
                     self.overview = overview
+                    checkAttentionHaptic()
                 }
             case .snapshot(let session, let seq, let cols, let rows,
                            let data, let more, let preceding, let unfinished):
@@ -395,6 +453,19 @@ final class HostConnection: ObservableObject {
                 break
             }
         }
+    }
+
+    /// Vibrate once when the attention count grows (a session
+    /// newly needs the person or a mission ask arrives), at most
+    /// every 5s, foreground only.
+    private func checkAttentionHaptic() {
+        let count = attentionCount
+        defer { lastAttentionCount = count }
+        guard hapticsEnabled, count > lastAttentionCount,
+              UIApplication.shared.applicationState == .active,
+              Date().timeIntervalSince(lastHapticAt) > 5 else { return }
+        lastHapticAt = Date()
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
 
     func registerTerminal(session: String, sink: TerminalSink) {

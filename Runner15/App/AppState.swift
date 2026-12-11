@@ -11,6 +11,8 @@ final class AppState: ObservableObject {
     let identity: IdentityKey
     let api = RunnerAPI()
     let presence = HostPresenceService()
+    /// Follow connections badging hosts that need the person.
+    let attention = AttentionMonitor()
     private var cancellables: Set<AnyCancellable> = []
 
     init() {
@@ -38,6 +40,7 @@ final class AppState: ObservableObject {
     /// Clears the credential but keeps the identity key, so re-enrolling
     /// reuses the same fingerprint.
     func clearEnrollment() {
+        attention.stopAll()
         presence.stop()
         enrollment = nil
         KeychainStore.delete(StorageKey.enrollment)

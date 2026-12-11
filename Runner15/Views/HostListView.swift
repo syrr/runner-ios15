@@ -3,6 +3,7 @@ import SwiftUI
 struct HostListView: View {
     @EnvironmentObject private var appState: AppState
     @State private var hosts: [ComputerHost] = []
+    @State private var selectedHostId: String?
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showSignOutConfirm = false
@@ -23,13 +24,27 @@ struct HostListView: View {
                     ForEach(hosts) { host in
                         if host.isOnline, !host.isSelfHost,
                            let credential = appState.enrollment?.credential {
-                            NavigationLink {
-                                HostDetailView(host: host, credential: credential)
+                            NavigationLink(
+                                tag: host.id,
+                                selection: $selectedHostId
+                            ) {
+                                HostDetailView(
+                                    host: host,
+                                    hosts: hosts,
+                                    credential: credential,
+                                    onSwitch: { selectedHostId = $0.id })
+                                    .id(host.id)
                             } label: {
-                                HostRow(host: host, presenceConnected: appState.presenceConnected)
+                                HostRow(
+                                    host: host,
+                                    presenceConnected: appState.presenceConnected,
+                                    attention: appState.attention.counts[host.id] ?? 0)
                             }
                         } else {
-                            HostRow(host: host, presenceConnected: appState.presenceConnected)
+                            HostRow(
+                                host: host,
+                                presenceConnected: appState.presenceConnected,
+                                attention: appState.attention.counts[host.id] ?? 0)
                         }
                     }
                 }
@@ -48,6 +63,7 @@ struct HostListView: View {
             }
             .refreshable { await load() }
             .task { await load() }
+            .onChange(of: selectedHostId) { _ in updateAttention() }
             .overlay {
                 if isLoading && hosts.isEmpty {
                     ProgressView("加载中…")
@@ -72,6 +88,12 @@ struct HostListView: View {
         .navigationViewStyle(.stack)
     }
 
+    private func updateAttention() {
+        guard let credential = appState.enrollment?.credential else { return }
+        appState.attention.update(
+            hosts: hosts, credential: credential, excluding: selectedHostId)
+    }
+
     private func load() async {
         guard let credential = appState.enrollment?.credential else { return }
         isLoading = true
@@ -84,6 +106,7 @@ struct HostListView: View {
                 return $0.name.localizedCompare($1.name) == .orderedAscending
             }
             errorMessage = nil
+            updateAttention()
         } catch let error as APIError where error.isUnauthenticated {
             showReenrollAlert = true
         } catch {
@@ -97,6 +120,8 @@ private struct HostRow: View {
     /// This device is online exactly while its presence connection
     /// is up, whatever the last directory fetch said.
     var presenceConnected = false
+    /// Sessions on this host waiting for the person (follow badge).
+    var attention = 0
 
     private var isOnline: Bool {
         host.isOnline || (host.isSelfHost && presenceConnected)
@@ -116,6 +141,14 @@ private struct HostRow: View {
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Color.accentColor.opacity(0.15))
                             .cornerRadius(4)
+                    }
+                    if attention > 0 {
+                        Text("\(attention) 待处理")
+                            .font(.caption2.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.orange)
+                            .cornerRadius(8)
                     }
                 }
                 Text(detailLine)

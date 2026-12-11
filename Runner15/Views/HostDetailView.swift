@@ -1,15 +1,22 @@
 import RunnerCore
 import SwiftUI
 
-/// A remote host: connect/pair, then its tabs/missions/sessions.
+/// A remote host: connect/pair, then its sessions as one flat list
+/// sorted by status (needsYou first, stopped last), then project.
 struct HostDetailView: View {
+    @EnvironmentObject private var appState: AppState
     @StateObject private var connection: HostConnection
     @State private var pin = ""
     @FocusState private var pinFocused: Bool
+    private let hosts: [ComputerHost]
+    private let onSwitch: (ComputerHost) -> Void
 
-    init(host: ComputerHost, credential: String) {
+    init(host: ComputerHost, hosts: [ComputerHost], credential: String,
+         onSwitch: @escaping (ComputerHost) -> Void) {
         _connection = StateObject(wrappedValue: HostConnection(
             host: host, credential: credential))
+        self.hosts = hosts
+        self.onSwitch = onSwitch
     }
 
     var body: some View {
@@ -23,7 +30,7 @@ struct HostDetailView: View {
                 }
             case .needsPin(let message):
                 pinForm(message: message)
-            case .connected:
+            case .connected, .reconnecting:
                 sessionList
             case .failed(let message):
                 VStack(spacing: 16) {
@@ -49,11 +56,40 @@ struct HostDetailView: View {
         }
         .navigationTitle(connection.host.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await connection.connect() }
+        .toolbar { hostSwitchMenu }
+        .task {
+            connection.hapticsEnabled = true
+            await connection.connect()
+        }
         // No onDisappear disconnect: pushing a terminal also
         // disappears this view, and disconnecting there popped
         // the navigation straight back. HostConnection tears
         // down in deinit when this screen is popped for real.
+    }
+
+    /// Quick node switch without going back to the host list.
+    /// Unpaired hosts land on their PIN form; offline are disabled.
+    @ToolbarContentBuilder
+    private var hostSwitchMenu: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Menu {
+                ForEach(hosts.filter { !$0.isSelfHost }) { host in
+                    Button {
+                        if host.id != connection.host.id { onSwitch(host) }
+                    } label: {
+                        let attention = appState.attention.counts[host.id] ?? 0
+                        Label(
+                            "\(host.name)\(attention > 0 ? "（\(attention) 待处理）" : "")",
+                            systemImage: host.id == connection.host.id
+                                ? "checkmark.circle.fill"
+                                : (host.isOnline ? "circle.fill" : "circle"))
+                    }
+                    .disabled(!host.isOnline)
+                }
+            } label: {
+                Image(systemName: "arrow.left.arrow.right.circle")
+            }
+        }
     }
 
     // MARK: PIN pairing
@@ -107,151 +143,49 @@ struct HostDetailView: View {
 
     @ViewBuilder
     private var sessionList: some View {
-        if let overview = connection.overview {
-            List {
-                ForEach(sections(overview)) { section in
-                    Section(header: Text(section.title)) {
-                        ForEach(section.rows) { row in
-                            NavigationLink {
-                                TerminalScreenView(
-                                    sessionId: row.sessionId,
-                                    title: row.title,
-                                    connection: connection)
-                            } label: {
-                                SessionRow(row: row)
-                            }
+        VStack(spacing: 0) {
+            if case .reconnecting(let attempt) = connection.state {
+                HStack(spacing: 8) {
+                    ProgressView().scaleEffect(0.8)
+                    Text("连接断开，正在自动重连（第 \(attempt) 次）…")
+                        .font(.caption)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.2))
+            }
+            if let overview = connection.overview {
+                let entries = overview.orderedSessions()
+                List {
+                    ForEach(entries) { entry in
+                        NavigationLink {
+                            TerminalScreenView(
+                                initialSessionId: entry.sessionId,
+                                hosts: hosts,
+                                connection: connection,
+                                onSwitchHost: onSwitch)
+                        } label: {
+                            SessionRow(entry: entry)
                         }
                     }
+                    if entries.isEmpty {
+                        Text("主机上暂无会话")
+                            .foregroundColor(.secondary)
+                    }
                 }
-                if overview.sessions.isEmpty {
-                    Text("主机上暂无会话")
-                        .foregroundColor(.secondary)
-                }
-            }
-            .listStyle(.insetGrouped)
-        } else {
-            ProgressView("加载会话…")
-        }
-    }
-
-    struct Row: Identifiable {
-        var sessionId: String
-        var title: String
-        var subtitle: String
-        var status: String
-        var unread: Bool
-        var id: String { sessionId }
-    }
-
-    struct SessionSection: Identifiable {
-        var id: String
-        var title: String
-        var rows: [Row]
-    }
-
-    /// Groups sessions by tab then mission, following sidebar order
-    /// when present; shells are listed under their tab/mission too.
-    private func sections(_ overview: Overview) -> [SessionSection] {
-        var result: [SessionSection] = []
-        var seen = Set<String>()
-
-        func row(_ sessionId: String, fallbackTitle: String?) -> Row? {
-            guard !seen.contains(sessionId),
-                  let info = overview.sessions[sessionId] else { return nil }
-            seen.insert(sessionId)
-            let rawTitle = info.title.flatMap { $0.isEmpty ? nil : $0 }
-            let title: String
-            var parts: [String] = []
-            if info.kind == "shell" {
-                // Host titles shells by command name (pwsh.exe);
-                // that belongs in the subtitle, not the row title.
-                title = "Shell"
-                if let rawTitle { parts.append(rawTitle) }
+                .listStyle(.plain)
             } else {
-                title = rawTitle ?? fallbackTitle.flatMap { $0.isEmpty ? nil : $0 } ?? sessionId
-                if let runtime = info.runtime { parts.append(runtime) }
-            }
-            if let cwd = info.cwd { parts.append(cwd) }
-            return Row(
-                sessionId: sessionId,
-                title: title,
-                subtitle: parts.joined(separator: " · "),
-                status: info.status,
-                unread: info.unread)
-        }
-
-        func tabSection(_ tab: Overview.Tab) {
-            var rows: [Row] = []
-            for sessionId in tab.paneSessions {
-                if let r = row(sessionId, fallbackTitle: tab.name) { rows.append(r) }
-            }
-            for sessionId in tab.shells {
-                if let r = row(sessionId, fallbackTitle: "Shell") { rows.append(r) }
-            }
-            if !rows.isEmpty {
-                let name = tab.name.flatMap { $0.isEmpty ? nil : $0 }
-                result.append(SessionSection(
-                    id: "tab-\(tab.id)",
-                    title: name ?? rows.first?.title ?? "标签页",
-                    rows: rows))
+                Spacer()
+                ProgressView("加载会话…")
+                Spacer()
             }
         }
-
-        func missionSection(_ mission: Overview.Mission) {
-            var rows: [Row] = []
-            for member in mission.members {
-                if let r = row(member.session, fallbackTitle: "@\(member.handle)") {
-                    rows.append(r)
-                }
-            }
-            for sessionId in mission.shells {
-                if let r = row(sessionId, fallbackTitle: "Shell") { rows.append(r) }
-            }
-            let asks = mission.asks.isEmpty
-                ? ""
-                : " · \(mission.asks.count) 个待回答"
-            if !rows.isEmpty {
-                result.append(SessionSection(
-                    id: "mission-\(mission.id)",
-                    title: "\(mission.title)\(asks)",
-                    rows: rows))
-            }
-        }
-
-        if let sidebar = overview.sidebar {
-            let tabsById = Dictionary(uniqueKeysWithValues: overview.tabs.map { ($0.id, $0) })
-            let missionsById = Dictionary(
-                uniqueKeysWithValues: overview.missions.map { ($0.id, $0) })
-            let ordered = sidebar.sorted {
-                ($0.pinnedPosition ?? Int.max, $0.position)
-                    < ($1.pinnedPosition ?? Int.max, $1.position)
-            }
-            for node in ordered {
-                switch node.kind {
-                case "tab":
-                    if let tab = tabsById[node.id] { tabSection(tab) }
-                case "mission":
-                    if let mission = missionsById[node.id] { missionSection(mission) }
-                default:
-                    break
-                }
-            }
-        }
-        for tab in overview.tabs { tabSection(tab) }
-        for mission in overview.missions { missionSection(mission) }
-
-        let rest = overview.sessions.keys.sorted().compactMap {
-            row($0, fallbackTitle: nil)
-        }
-        if !rest.isEmpty {
-            result.append(SessionSection(id: "rest", title: "其他会话", rows: rest))
-        }
-        return result
     }
 }
 
-private struct SessionRow: View {
-    let row: HostDetailView.Row
+struct SessionRow: View {
+    let entry: SessionEntry
+    var isCurrent = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -259,30 +193,34 @@ private struct SessionRow: View {
                 .fill(statusColor)
                 .frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.title)
+                Text(entry.title)
                     .lineLimit(1)
-                if !row.subtitle.isEmpty {
-                    Text(row.subtitle)
+                    .fontWeight(entry.status == "needsYou" ? .semibold : .regular)
+                if !entry.detail.isEmpty {
+                    Text(entry.detail)
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
             }
             Spacer()
-            if row.unread {
+            if entry.unread {
                 Circle()
                     .fill(Color.accentColor)
                     .frame(width: 8, height: 8)
             }
             Text(statusText)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(entry.status == "needsYou" ? .orange : .secondary)
+                .fontWeight(entry.status == "needsYou" ? .bold : .regular)
         }
         .padding(.vertical, 2)
+        .opacity(entry.isStopped ? 0.5 : 1)
+        .listRowBackground(isCurrent ? Color.accentColor.opacity(0.15) : nil)
     }
 
     private var statusColor: Color {
-        switch row.status {
+        switch entry.status {
         case "working": return .green
         case "needsYou": return .orange
         case "starting": return .yellow
@@ -293,14 +231,14 @@ private struct SessionRow: View {
     }
 
     private var statusText: String {
-        switch row.status {
+        switch entry.status {
         case "working": return "运行中"
         case "needsYou": return "等你"
         case "starting": return "启动中"
         case "error": return "出错"
         case "stopped": return "已停止"
         case "idle": return "空闲"
-        default: return row.status
+        default: return entry.status
         }
     }
 }

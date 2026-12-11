@@ -24,6 +24,9 @@ final class TerminalController: ObservableObject {
     private var cols = 0
     private var rows = 0
     private var attached = false
+    /// The user is viewing this terminal; re-attach automatically
+    /// after a reconnect.
+    private var wantsAttach = false
     private var expander = RepExpander()
     private var snapshotBuffer = Data()
     private var snapshotMeta: (cols: Int, rows: Int, preceding: String?, unfinished: Int)?
@@ -39,11 +42,18 @@ final class TerminalController: ObservableObject {
                 switch state {
                 case .connected:
                     self?.connectionProblem = nil
+                    self?.reattachAfterReconnect()
+                case .reconnecting:
+                    self?.attached = false
+                    self?.connectionProblem = "连接断开，正在自动重连…"
                 case .failed(let message):
+                    self?.attached = false
                     self?.connectionProblem = message
                 case .closed:
+                    self?.attached = false
                     self?.connectionProblem = "与主机的连接已断开"
                 case .needsPin:
+                    self?.attached = false
                     self?.connectionProblem = "需要重新配对"
                 case .idle, .connecting, .pairing:
                     self?.connectionProblem = "连接中…"
@@ -81,6 +91,7 @@ final class TerminalController: ObservableObject {
     }
 
     func stop() {
+        wantsAttach = false
         resizeTask?.cancel()
         if attached {
             connection.send(["type": "detach", "session": sessionId])
@@ -96,22 +107,8 @@ final class TerminalController: ObservableObject {
         self.cols = cols
         self.rows = rows
         if !attached {
-            attached = true
-            Task {
-                do {
-                    _ = try await connection.request([
-                        "type": "attach",
-                        "session": sessionId,
-                        "cols": max(cols, 20),
-                        "rows": max(rows, 8),
-                        "control": "take",
-                        "history": 1000,
-                    ])
-                } catch {
-                    attachError = "附加终端失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
-                    attached = false
-                }
-            }
+            wantsAttach = true
+            attach(control: "take")
         } else if changed {
             resizeTask?.cancel()
             resizeTask = Task {
@@ -125,6 +122,39 @@ final class TerminalController: ObservableObject {
                 ])
             }
         }
+    }
+
+    private func attach(control: String) {
+        guard !attached, cols > 0, rows > 0 else { return }
+        attached = true
+        attachError = nil
+        Task {
+            do {
+                _ = try await connection.request([
+                    "type": "attach",
+                    "session": sessionId,
+                    "cols": max(cols, 20),
+                    "rows": max(rows, 8),
+                    "control": control,
+                    "history": 1000,
+                ])
+            } catch {
+                // During a reconnect the request fails as
+                // disconnected; reattachAfterReconnect retries.
+                if connection.state == .connected {
+                    attachError = "附加终端失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+                }
+                attached = false
+            }
+        }
+    }
+
+    /// After the channel reconnects, restore the terminal stream.
+    /// Take control back only if we held it before the drop;
+    /// otherwise attach without stealing the size.
+    private func reattachAfterReconnect() {
+        guard wantsAttach, !attached, closedReason == nil else { return }
+        attach(control: controllerKind == "you" ? "take" : "ifFree")
     }
 
     func takeControl() {
