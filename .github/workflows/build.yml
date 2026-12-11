@@ -11,6 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test RunnerCore (golden vectors)
+        run: swift test --package-path Packages/RunnerCore
+
       - name: Install XcodeGen
         run: command -v xcodegen >/dev/null || brew install xcodegen
 
