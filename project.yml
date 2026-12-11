@@ -25,6 +25,8 @@ targets:
       path: Runner15/Info.plist
       properties:
         CFBundleDisplayName: Runner15
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -36,8 +38,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.syrr.runner15
-        MARKETING_VERSION: "0.4.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.4.1"
+        CURRENT_PROJECT_VERSION: "7"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"

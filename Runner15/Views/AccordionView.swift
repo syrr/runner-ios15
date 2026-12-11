@@ -270,11 +270,6 @@ struct SessionRow: View {
                 }
             }
             Spacer()
-            if entry.unread {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 8, height: 8)
-            }
             Text(statusText)
                 .font(.caption.weight(
                     entry.status == "needsYou" ? .bold : .regular))
@@ -285,14 +280,17 @@ struct SessionRow: View {
         .listRowBackground(isCurrent ? Color.accentColor.opacity(0.15) : nil)
     }
 
+    /// One status dot per row: needsYou orange, working green,
+    /// starting yellow, idle gray, stopped light gray, error red.
     private var statusColor: Color {
         switch entry.status {
-        case "working": return .green
         case "needsYou": return .orange
+        case "working": return .green
         case "starting": return .yellow
+        case "idle": return .gray
+        case "stopped": return Color.gray.opacity(0.45)
         case "error": return .red
-        case "stopped": return .gray
-        default: return .blue
+        default: return .gray
         }
     }
 
