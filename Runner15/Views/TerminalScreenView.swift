@@ -403,7 +403,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
                 // Alternate screen (full-screen TUI) has no
                 // scrollback; do nothing there rather than
                 // injecting wheel/arrow sequences.
-                guard !terminal.getTerminal().isDisplayBufferAlternate
+                guard !terminal.getTerminal().isCurrentBufferAlternate
                 else { return }
                 let lineHeight = max(terminal.font.lineHeight, 1)
                 scrollRemainder += translation.y
