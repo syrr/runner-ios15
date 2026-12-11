@@ -211,8 +211,8 @@ struct SessionRow: View {
             }
             Text(statusText)
                 .font(.caption)
-                .foregroundColor(entry.status == "needsYou" ? .orange : .secondary)
                 .fontWeight(entry.status == "needsYou" ? .bold : .regular)
+                .foregroundColor(entry.status == "needsYou" ? .orange : .secondary)
         }
         .padding(.vertical, 2)
         .opacity(entry.isStopped ? 0.5 : 1)
