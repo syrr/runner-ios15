@@ -73,31 +73,25 @@ struct TerminalScreenView: View {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
                     Text(currentTitle)
-                        .font(.headline)
+                        .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     if let host = model.terminalHost {
                         Text(host.name)
-                            .font(.caption2)
+                            .font(.system(size: 10))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
+                .frame(maxWidth: .infinity)
             }
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    fontSize = max(9, fontSize - 1)
-                } label: {
-                    Image(systemName: "textformat.size.smaller")
-                }
-                Button {
-                    fontSize = min(22, fontSize + 1)
-                } label: {
-                    Image(systemName: "textformat.size.larger")
-                }
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     model.closeTerminal()
                 } label: {
                     Image(systemName: "xmark")
+                        .foregroundColor(.red)
                 }
             }
         }
@@ -125,17 +119,13 @@ struct TerminalScreenView: View {
 
     private var drawer: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("节点 / 会话")
-                .font(.headline)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 4)
             AccordionView(model: model) { host, sessionId in
                 model.openSession(host: host, sessionId: sessionId)
                 closeDrawer()
             }
             .listStyle(.plain)
         }
+        .padding(.top, 8)
         .frame(width: UIScreen.main.bounds.width * 0.78)
         .frame(maxHeight: .infinity)
         .background(Color(UIColor.systemBackground))
