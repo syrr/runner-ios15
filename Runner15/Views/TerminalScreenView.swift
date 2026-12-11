@@ -3,42 +3,33 @@ import SwiftTerm
 import SwiftUI
 import UIKit
 
-/// Terminal screen with a drawer: swipe from the left edge (or the
-/// toolbar button) to reveal nodes + this node's sessions, tap to
-/// switch. Pinch adjusts font size; screen stays awake here.
+/// Terminal screen: no back button — ☰ (or left-edge swipe) opens
+/// the node/session accordion drawer to switch, ✕ closes back to
+/// the home accordion. Pinch adjusts font size; screen stays awake.
 struct TerminalScreenView: View {
-    @EnvironmentObject private var appState: AppState
-    @Environment(\.presentationMode) private var presentationMode
-    @ObservedObject var connection: HostConnection
+    @ObservedObject var model: AccordionModel
     @AppStorage("terminalFontSize") private var fontSize = 13.0
-    @State private var currentSessionId: String
     @State private var drawerOpen = false
     @State private var pinchBase: Double?
-    private let hosts: [ComputerHost]
-    private let onSwitchHost: (ComputerHost) -> Void
 
-    init(initialSessionId: String, hosts: [ComputerHost],
-         connection: HostConnection,
-         onSwitchHost: @escaping (ComputerHost) -> Void) {
-        _currentSessionId = State(initialValue: initialSessionId)
-        self.hosts = hosts
-        self.connection = connection
-        self.onSwitchHost = onSwitchHost
-    }
-
-    private var entries: [SessionEntry] {
-        connection.overview?.orderedSessions() ?? []
-    }
+    private var connection: HostConnection? { model.terminalConnection }
+    private var sessionId: String? { model.terminalSessionId }
 
     private var currentTitle: String {
-        entries.first { $0.sessionId == currentSessionId }?.title ?? "终端"
+        guard let connection, let sessionId else { return "终端" }
+        return connection.overview?.orderedSessions()
+            .first { $0.sessionId == sessionId }?.title ?? "终端"
     }
 
     var body: some View {
         ZStack(alignment: .leading) {
-            TerminalPage(sessionId: currentSessionId, connection: connection,
-                         fontSize: $fontSize)
-                .id(currentSessionId)
+            if let connection, let sessionId {
+                TerminalPage(sessionId: sessionId, connection: connection,
+                             fontSize: $fontSize)
+                    .id("\(connection.host.id)/\(sessionId)")
+            } else {
+                Color.black.ignoresSafeArea()
+            }
 
             // Left-edge swipe target to pull the drawer out. Narrow
             // so terminal scrolling/selection elsewhere is untouched.
@@ -68,6 +59,7 @@ struct TerminalScreenView: View {
             }
         }
         .simultaneousGesture(pinchGesture)
+        .navigationBarBackButtonHidden(true)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button {
@@ -76,6 +68,19 @@ struct TerminalScreenView: View {
                     }
                 } label: {
                     Image(systemName: "sidebar.left")
+                }
+            }
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(currentTitle)
+                        .font(.headline)
+                        .lineLimit(1)
+                    if let host = model.terminalHost {
+                        Text(host.name)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
             ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -89,9 +94,13 @@ struct TerminalScreenView: View {
                 } label: {
                     Image(systemName: "textformat.size.larger")
                 }
+                Button {
+                    model.closeTerminal()
+                } label: {
+                    Image(systemName: "xmark")
+                }
             }
         }
-        .navigationTitle(currentTitle)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
@@ -112,56 +121,22 @@ struct TerminalScreenView: View {
         withAnimation(.easeOut(duration: 0.25)) { drawerOpen = false }
     }
 
-    // MARK: Drawer
+    // MARK: Drawer (same accordion as home)
 
     private var drawer: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("节点")
-                .font(.caption.bold())
-                .foregroundColor(.secondary)
-                .padding(.horizontal, 14)
+            Text("节点 / 会话")
+                .font(.headline)
+                .padding(.horizontal, 16)
                 .padding(.top, 14)
-                .padding(.bottom, 6)
-            ForEach(hosts.filter { !$0.isSelfHost }) { host in
-                drawerHostRow(host)
+                .padding(.bottom, 4)
+            AccordionView(model: model) { host, sessionId in
+                model.openSession(host: host, sessionId: sessionId)
+                closeDrawer()
             }
-            Divider().padding(.vertical, 8)
-            Text("\(connection.host.name) 的会话")
-                .font(.caption.bold())
-                .foregroundColor(.secondary)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 6)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(entries) { entry in
-                        Button {
-                            currentSessionId = entry.sessionId
-                            closeDrawer()
-                        } label: {
-                            SessionRow(
-                                entry: entry,
-                                isCurrent: entry.sessionId == currentSessionId)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 4)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    entry.sessionId == currentSessionId
-                                        ? Color.accentColor.opacity(0.15)
-                                        : Color.clear)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if entries.isEmpty {
-                        Text("暂无会话")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 14)
-                    }
-                }
-            }
-            Spacer(minLength: 0)
+            .listStyle(.plain)
         }
-        .frame(width: min(310, UIScreen.main.bounds.width * 0.82))
+        .frame(width: UIScreen.main.bounds.width * 0.78)
         .frame(maxHeight: .infinity)
         .background(Color(UIColor.systemBackground))
         .shadow(color: .black.opacity(0.3), radius: 12, x: 4)
@@ -174,56 +149,6 @@ struct TerminalScreenView: View {
                         closeDrawer()
                     }
                 })
-    }
-
-    @ViewBuilder
-    private func drawerHostRow(_ host: ComputerHost) -> some View {
-        let isCurrent = host.id == connection.host.id
-        let attention = appState.attention.counts[host.id] ?? 0
-        Button {
-            guard !isCurrent else { closeDrawer(); return }
-            // Pop the terminal first, then switch the detail screen
-            // to the other node (unpaired nodes show the PIN form).
-            closeDrawer()
-            presentationMode.wrappedValue.dismiss()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                onSwitchHost(host)
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(host.isOnline ? Color.green : Color.gray)
-                    .frame(width: 9, height: 9)
-                Text(host.name)
-                    .font(.body.weight(isCurrent ? .semibold : .regular))
-                    .lineLimit(1)
-                if attention > 0 {
-                    Text("\(attention) 待处理")
-                        .font(.caption2.bold())
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.orange)
-                        .cornerRadius(8)
-                }
-                Spacer()
-                if isCurrent {
-                    Image(systemName: "checkmark")
-                        .font(.caption.bold())
-                        .foregroundColor(.accentColor)
-                } else if PairingStore.load(for: host) == nil {
-                    Image(systemName: "lock")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isCurrent ? Color.accentColor.opacity(0.12) : Color.clear)
-            .opacity(host.isOnline ? 1 : 0.45)
-        }
-        .buttonStyle(.plain)
-        .disabled(!host.isOnline)
     }
 }
 

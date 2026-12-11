@@ -9,7 +9,7 @@ struct Runner15App: App {
         WindowGroup {
             Group {
                 if appState.enrollment != nil {
-                    HostListView()
+                    HomeView()
                 } else {
                     EnrollmentView()
                 }

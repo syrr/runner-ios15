@@ -14,19 +14,19 @@ final class AttentionMonitor: ObservableObject {
     private var cancellables: [String: AnyCancellable] = [:]
     private var lastHosts: [ComputerHost] = []
     private var lastCredential: String?
-    private var lastExcluding: String?
+    private var lastExcluding: Set<String> = []
     private let maxFollows = 8
 
     /// Reconcile follow connections with the current directory.
-    /// `excluding` is the host open in the detail screen, whose
-    /// main connection already tracks it.
+    /// `excluding` holds hosts whose main connection already
+    /// tracks them (expanded accordion node, terminal node).
     func update(hosts: [ComputerHost], credential: String,
-                excluding: String?) {
+                excluding: Set<String>) {
         lastHosts = hosts
         lastCredential = credential
         lastExcluding = excluding
         let wanted = hosts.filter {
-            $0.isOnline && !$0.isSelfHost && $0.id != excluding
+            $0.isOnline && !$0.isSelfHost && !excluding.contains($0.id)
                 && PairingStore.load(for: $0) != nil
         }.prefix(maxFollows)
         let wantedIds = Set(wanted.map(\.id))
