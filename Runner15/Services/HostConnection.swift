@@ -47,6 +47,13 @@ final class HostConnection: ObservableObject {
         self.credential = credential
     }
 
+    deinit {
+        // Popped from navigation for real (pushing a terminal keeps
+        // this alive via the host screen's StateObject).
+        receiveTask?.cancel()
+        socket?.cancel(with: .normalClosure, reason: nil)
+    }
+
     var isPaired: Bool { PairingStore.load(for: host) != nil }
 
     // MARK: Lifecycle
@@ -299,7 +306,7 @@ final class HostConnection: ObservableObject {
             case .badURL: return "地址无效"
             case .timeout: return "连接超时"
             case .disconnected: return "连接已断开"
-            case .host(_, let message): return message
+            case .host(let code, let message): return "[\(code)] \(message)"
             }
         }
     }

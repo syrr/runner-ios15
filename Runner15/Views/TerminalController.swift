@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import RunnerCore
 import SwiftTerm
@@ -13,6 +14,8 @@ final class TerminalController: ObservableObject {
     @Published private(set) var controllerName: String?
     @Published private(set) var generation = 0
     @Published private(set) var attachError: String?
+    @Published private(set) var connectionProblem: String?
+    private var cancellables: Set<AnyCancellable> = []
 
     let sessionId: String
     private let connection: HostConnection
@@ -31,6 +34,32 @@ final class TerminalController: ObservableObject {
     init(sessionId: String, connection: HostConnection) {
         self.sessionId = sessionId
         self.connection = connection
+        connection.$state
+            .sink { [weak self] state in
+                switch state {
+                case .connected:
+                    self?.connectionProblem = nil
+                case .failed(let message):
+                    self?.connectionProblem = message
+                case .closed:
+                    self?.connectionProblem = "与主机的连接已断开"
+                case .needsPin:
+                    self?.connectionProblem = "需要重新配对"
+                case .idle, .connecting, .pairing:
+                    self?.connectionProblem = "连接中…"
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    /// Re-attach after a failure, staying on this screen.
+    func retryAttach() {
+        attachError = nil
+        closedReason = nil
+        attached = false
+        if cols > 0, rows > 0 {
+            sizeChanged(cols: cols, rows: rows)
+        }
     }
 
     func start() {
@@ -79,8 +108,7 @@ final class TerminalController: ObservableObject {
                         "history": 1000,
                     ])
                 } catch {
-                    attachError = (error as? LocalizedError)?.errorDescription
-                        ?? "附加终端失败"
+                    attachError = "附加终端失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
                     attached = false
                 }
             }

@@ -4,6 +4,7 @@ import UIKit
 
 struct TerminalScreenView: View {
     @StateObject private var controller: TerminalController
+    @AppStorage("terminalFontSize") private var fontSize = 13.0
     let title: String
 
     init(sessionId: String, title: String, connection: HostConnection) {
@@ -14,10 +15,20 @@ struct TerminalScreenView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let closedReason = controller.closedReason {
+            if let problem = controller.connectionProblem {
+                banner(problem, color: .red)
+            } else if let closedReason = controller.closedReason {
                 banner("会话已结束（\(closedText(closedReason))）", color: .orange)
             } else if let attachError = controller.attachError {
-                banner(attachError, color: .red)
+                HStack {
+                    Text(attachError).font(.caption)
+                    Spacer()
+                    Button("重试") { controller.retryAttach() }
+                        .font(.caption)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.red.opacity(0.2))
             } else if controller.controllerKind != "you" {
                 HStack {
                     Text(controllerText)
@@ -30,8 +41,22 @@ struct TerminalScreenView: View {
                 .padding(.vertical, 6)
                 .background(Color.yellow.opacity(0.2))
             }
-            TerminalRepresentable(controller: controller)
+            TerminalRepresentable(controller: controller, fontSize: fontSize)
                 .ignoresSafeArea(.container, edges: .bottom)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    fontSize = max(9, fontSize - 1)
+                } label: {
+                    Image(systemName: "textformat.size.smaller")
+                }
+                Button {
+                    fontSize = min(22, fontSize + 1)
+                } label: {
+                    Image(systemName: "textformat.size.larger")
+                }
+            }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -74,6 +99,7 @@ struct TerminalScreenView: View {
 /// bumps `generation` (snapshot replay into a fresh emulator).
 private struct TerminalRepresentable: UIViewRepresentable {
     @ObservedObject var controller: TerminalController
+    var fontSize: Double
 
     func makeCoordinator() -> Coordinator {
         Coordinator(controller: controller)
@@ -86,13 +112,24 @@ private struct TerminalRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ container: TerminalContainerView, context: Context) {
+        context.coordinator.fontSize = fontSize
         context.coordinator.syncGeneration(container)
+        context.coordinator.applyFont(container)
     }
 
     @MainActor
     final class Coordinator: NSObject, TerminalViewDelegate {
         private let controller: TerminalController
         private var generation = -1
+        var fontSize: Double = 13
+
+        func applyFont(_ container: TerminalContainerView) {
+            guard let terminal = container.terminalView else { return }
+            let font = UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
+            if terminal.font.pointSize != font.pointSize {
+                terminal.font = font
+            }
+        }
 
         init(controller: TerminalController) {
             self.controller = controller
@@ -108,7 +145,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
             let wasFirstResponder = container.terminalView?.isFirstResponder ?? false
             let terminal = TerminalView(
                 frame: container.bounds,
-                font: UIFont.monospacedSystemFont(ofSize: 13, weight: .regular))
+                font: UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular))
             terminal.terminalDelegate = self
             terminal.nativeBackgroundColor = .black
             terminal.nativeForegroundColor = .white

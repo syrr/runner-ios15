@@ -50,7 +50,10 @@ struct HostDetailView: View {
         .navigationTitle(connection.host.name)
         .navigationBarTitleDisplayMode(.inline)
         .task { await connection.connect() }
-        .onDisappear { connection.disconnect() }
+        // No onDisappear disconnect: pushing a terminal also
+        // disappears this view, and disconnecting there popped
+        // the navigation straight back. HostConnection tears
+        // down in deinit when this screen is popped for real.
     }
 
     // MARK: PIN pairing
@@ -106,7 +109,7 @@ struct HostDetailView: View {
     private var sessionList: some View {
         if let overview = connection.overview {
             List {
-                ForEach(sections(overview), id: \.title) { section in
+                ForEach(sections(overview)) { section in
                     Section(header: Text(section.title)) {
                         ForEach(section.rows) { row in
                             NavigationLink {
@@ -140,7 +143,8 @@ struct HostDetailView: View {
         var id: String { sessionId }
     }
 
-    struct SessionSection {
+    struct SessionSection: Identifiable {
+        var id: String
         var title: String
         var rows: [Row]
     }
@@ -155,10 +159,18 @@ struct HostDetailView: View {
             guard !seen.contains(sessionId),
                   let info = overview.sessions[sessionId] else { return nil }
             seen.insert(sessionId)
-            let title = info.title ?? fallbackTitle ?? sessionId
+            let rawTitle = info.title.flatMap { $0.isEmpty ? nil : $0 }
+            let title: String
             var parts: [String] = []
-            if let runtime = info.runtime { parts.append(runtime) }
-            if info.kind == "shell" { parts.append("shell") }
+            if info.kind == "shell" {
+                // Host titles shells by command name (pwsh.exe);
+                // that belongs in the subtitle, not the row title.
+                title = "Shell"
+                if let rawTitle { parts.append(rawTitle) }
+            } else {
+                title = rawTitle ?? fallbackTitle.flatMap { $0.isEmpty ? nil : $0 } ?? sessionId
+                if let runtime = info.runtime { parts.append(runtime) }
+            }
             if let cwd = info.cwd { parts.append(cwd) }
             return Row(
                 sessionId: sessionId,
@@ -177,8 +189,10 @@ struct HostDetailView: View {
                 if let r = row(sessionId, fallbackTitle: "Shell") { rows.append(r) }
             }
             if !rows.isEmpty {
+                let name = tab.name.flatMap { $0.isEmpty ? nil : $0 }
                 result.append(SessionSection(
-                    title: tab.name ?? rows.first?.title ?? "标签页",
+                    id: "tab-\(tab.id)",
+                    title: name ?? rows.first?.title ?? "标签页",
                     rows: rows))
             }
         }
@@ -198,6 +212,7 @@ struct HostDetailView: View {
                 : " · \(mission.asks.count) 个待回答"
             if !rows.isEmpty {
                 result.append(SessionSection(
+                    id: "mission-\(mission.id)",
                     title: "\(mission.title)\(asks)",
                     rows: rows))
             }
@@ -229,7 +244,7 @@ struct HostDetailView: View {
             row($0, fallbackTitle: nil)
         }
         if !rest.isEmpty {
-            result.append(SessionSection(title: "其他会话", rows: rest))
+            result.append(SessionSection(id: "rest", title: "其他会话", rows: rest))
         }
         return result
     }
