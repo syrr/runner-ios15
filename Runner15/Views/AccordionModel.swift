@@ -3,8 +3,11 @@ import Foundation
 
 /// Shared state for the node/session accordion, used identically by
 /// the home screen and the terminal drawer: host directory, which
-/// host is expanded (single-open), live connections for the expanded
-/// and terminal hosts, and the current terminal target.
+/// host is expanded (single-open), and the current terminal
+/// target. Channels themselves live in the shared ConnectionPool,
+/// where the expanded/terminal node holds a main claim and other
+/// paired nodes hold follow claims (same objects, promoted and
+/// demoted in place — no re-handshake on node switch).
 @MainActor
 final class AccordionModel: ObservableObject {
     @Published private(set) var hosts: [ComputerHost] = []
@@ -15,43 +18,54 @@ final class AccordionModel: ObservableObject {
     @Published private(set) var isLoadingHosts = false
     @Published private(set) var errorMessage: String?
     @Published var showReenrollAlert = false
-    @Published private(set) var connections: [String: HostConnection] = [:]
 
     private var appState: AppState?
-    private var cancellables: [String: AnyCancellable] = [:]
+    private var poolCancellable: AnyCancellable?
     private var didInitialExpand = false
+    private var lastLoadedAt: Date?
 
     func attach(appState: AppState) {
+        guard self.appState == nil else { return }
         self.appState = appState
+        // Forward channel changes so rows/badges refresh when a
+        // connection's state or overview moves.
+        poolCancellable = appState.pool.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     private var credential: String? { appState?.enrollment?.credential }
 
     func connection(for hostId: String) -> HostConnection? {
-        connections[hostId]
+        appState?.pool.connection(for: hostId)
     }
 
     var terminalConnection: HostConnection? {
-        terminalHostId.flatMap { connections[$0] }
+        terminalHostId.flatMap { connection(for: $0) }
     }
 
     var terminalHost: ComputerHost? {
         hosts.first { $0.id == terminalHostId }
     }
 
-    /// Attention badge for a host row: live count when we hold the
-    /// main connection, follow-connection count otherwise.
-    func attention(for host: ComputerHost) -> Int {
-        if let connection = connections[host.id] {
-            return connection.attentionCount
-        }
-        return appState?.attention.counts[host.id] ?? 0
+    /// Badge counts for a host row, from its pooled channel
+    /// (main or follow — same object either way).
+    func badges(for host: ComputerHost) -> HostBadges {
+        connection(for: host.id)?.badges ?? .zero
     }
 
     // MARK: Directory
 
-    func load() async {
+    /// Load the node directory. Deduped: concurrent calls collapse
+    /// into the in-flight one, and returning to the home screen
+    /// within 60s of the last successful load is a no-op (the
+    /// directory rarely changes; pull-to-refresh forces).
+    func load(force: Bool = false) async {
         guard let appState, let credential else { return }
+        guard !isLoadingHosts else { return }
+        if !force, let lastLoadedAt,
+           Date().timeIntervalSince(lastLoadedAt) < 60 {
+            return
+        }
         isLoadingHosts = true
         defer { isLoadingHosts = false }
         do {
@@ -59,6 +73,7 @@ final class AccordionModel: ObservableObject {
                 credential: credential)
             hosts = result.sorted(by: Self.hostOrder)
             errorMessage = nil
+            lastLoadedAt = Date()
             if !didInitialExpand {
                 didInitialExpand = true
                 // Default: expand the first online non-self node.
@@ -68,7 +83,7 @@ final class AccordionModel: ObservableObject {
                     expand(first)
                 }
             }
-            updateAttention()
+            updateAttention(reviveDead: force)
         } catch let error as APIError where error.isUnauthenticated {
             showReenrollAlert = true
         } catch {
@@ -94,8 +109,8 @@ final class AccordionModel: ObservableObject {
         guard host.isOnline, !host.isSelfHost else { return }
         if expandedHostId == host.id {
             expandedHostId = nil
-            pruneConnections()
             updateAttention()
+            syncClaims()
         } else {
             expand(host)
         }
@@ -104,8 +119,8 @@ final class AccordionModel: ObservableObject {
     func expand(_ host: ComputerHost) {
         expandedHostId = host.id
         ensureConnection(host)
-        pruneConnections()
         updateAttention()
+        syncClaims()
     }
 
     // MARK: Terminal
@@ -114,56 +129,58 @@ final class AccordionModel: ObservableObject {
         expandedHostId = host.id
         terminalHostId = host.id
         terminalSessionId = sessionId
-        ensureConnection(host)
+        let connection = ensureConnection(host)
         showTerminal = true
-        pruneConnections()
         updateAttention()
+        syncClaims()
+        // Opening clears the unread (finished-unwatched) mark.
+        // Fire-and-forget: failure is silent, the status push
+        // will correct the row either way.
+        if let connection {
+            Task {
+                _ = try? await connection.request([
+                    "type": "markViewed", "session": sessionId,
+                ])
+            }
+        }
     }
 
     /// ✕ on the terminal: back to the home accordion, keeping the
     /// expanded node. The session keeps running on the host; the
-    /// channel stays up as the expanded node's connection so its
-    /// session list remains live.
+    /// channel stays claimed as the expanded node's main
+    /// connection so its session list remains live.
     func closeTerminal() {
         showTerminal = false
-        pruneConnections()
         updateAttention()
+        syncClaims()
     }
 
     // MARK: Connections
 
-    private func ensureConnection(_ host: ComputerHost) {
-        guard connections[host.id] == nil, let credential else { return }
-        let connection = HostConnection(host: host, credential: credential)
-        connection.hapticsEnabled = true
-        connections[host.id] = connection
-        // Forward changes so rows/badges observing the model refresh
-        // when a connection's state or overview moves.
-        cancellables[host.id] = connection.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
-        }
-        Task { await connection.connect() }
+    @discardableResult
+    private func ensureConnection(_ host: ComputerHost) -> HostConnection? {
+        guard let appState, let credential else { return nil }
+        return appState.pool.acquire(
+            host: host, credential: credential, main: true)
     }
 
-    /// Keep channels only for the expanded node and the terminal's
-    /// node; disconnect the rest (follow connections cover badges).
-    private func pruneConnections() {
+    /// Main claims: the expanded node and the terminal's node.
+    /// Everything else demotes to follow (or disconnects if the
+    /// attention monitor doesn't claim it either).
+    private func syncClaims() {
         var keep: Set<String> = []
         if let expandedHostId { keep.insert(expandedHostId) }
         if showTerminal, let terminalHostId { keep.insert(terminalHostId) }
-        for (id, connection) in connections where !keep.contains(id) {
-            connection.disconnect()
-            connections[id] = nil
-            cancellables[id] = nil
-        }
+        appState?.pool.setMainClaims(keep)
     }
 
-    private func updateAttention() {
+    private func updateAttention(reviveDead: Bool = false) {
         guard let appState, let credential else { return }
         var excluding: Set<String> = []
         if let expandedHostId { excluding.insert(expandedHostId) }
         if showTerminal, let terminalHostId { excluding.insert(terminalHostId) }
         appState.attention.update(
-            hosts: hosts, credential: credential, excluding: excluding)
+            hosts: hosts, credential: credential, excluding: excluding,
+            reviveDead: reviveDead)
     }
 }

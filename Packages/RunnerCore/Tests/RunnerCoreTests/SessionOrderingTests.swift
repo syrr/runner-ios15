@@ -57,6 +57,34 @@ final class SessionOrderingTests: XCTestCase {
         XCTAssertEqual(overview.attentionCount, 2)
     }
 
+    func testBadgeCountsAndUnreadIdleSortsFirst() throws {
+        let overview = try overview("""
+        {
+          "projects": [], "tabs": [], "missions": [],
+          "sessions": {
+            "s-idle": {"kind": "chat", "title": "Aaa idle",
+                       "status": "idle"},
+            "s-unread": {"kind": "chat", "title": "Zzz unread",
+                         "status": "idle", "unread": true},
+            "s-needs": {"kind": "agent", "title": "Needs",
+                        "status": "needsYou", "unread": true},
+            "s-error": {"kind": "chat", "title": "Broke",
+                        "status": "error"},
+            "s-working-unread": {"kind": "agent", "title": "Busy",
+                                 "status": "working", "unread": true}
+          }
+        }
+        """)
+        // Orange: needsYou + idle-unread (needsYou+unread counts
+        // once; working-unread doesn't count). Red: error.
+        XCTAssertEqual(overview.orangeBadgeCount, 2)
+        XCTAssertEqual(overview.errorBadgeCount, 1)
+        // Unread idle ahead of plain idle despite title order.
+        let ordered = overview.orderedSessions().map(\.sessionId)
+        XCTAssertLessThan(ordered.firstIndex(of: "s-unread")!,
+                          ordered.firstIndex(of: "s-idle")!)
+    }
+
     func testStatusPriority() {
         XCTAssertLessThan(sessionStatusPriority("needsYou"),
                           sessionStatusPriority("working"))

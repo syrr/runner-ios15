@@ -52,11 +52,17 @@ public struct Records {
         return ChannelFrame.make(ChannelFrame.data, try transport.encrypt(record))
     }
 
-    /// A credit frame for everything handled so far, when the caller
-    /// has caught up (spec: grant back once handled everything, or
-    /// once 64 KiB is owed — the latter is handled in nextFrame()).
-    public mutating func flushCreditFrame() throws -> Data? {
-        guard owedCredit > 0 else { return nil }
+    /// Credit owed back to the sender but not yet granted.
+    public var pendingCredit: Int { owedCredit }
+
+    /// A credit frame for everything handled so far. Without
+    /// `force`, only grants once 64 KiB is owed, so a stream of
+    /// small output frames doesn't produce one credit frame each;
+    /// the caller force-flushes on a short coalescing timer so the
+    /// sender (512 KiB initial credit) is never starved.
+    public mutating func flushCreditFrame(force: Bool = false) throws -> Data? {
+        guard owedCredit > 0,
+              force || owedCredit >= Self.creditThreshold else { return nil }
         return try creditFrame()
     }
 

@@ -34,7 +34,7 @@ struct HomeView: View {
                     EmptyView()
                 }
                 .hidden())
-            .refreshable { await model.load() }
+            .refreshable { await model.load(force: true) }
             .task {
                 model.attach(appState: appState)
                 await model.load()

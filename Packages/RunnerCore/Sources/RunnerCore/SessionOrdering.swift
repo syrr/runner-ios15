@@ -36,10 +36,24 @@ public func sessionStatusPriority(_ status: String) -> Int {
 extension Overview {
     /// Sessions needing the person: needsYou sessions plus pending
     /// mission asks (desktop attention-dot semantics; unread output
-    /// does not count).
+    /// does not count). Drives the haptic, not the badge.
     public var attentionCount: Int {
         sessions.values.filter { $0.status == "needsYou" }.count
             + missions.reduce(0) { $0 + $1.asks.count }
+    }
+
+    /// Orange node badge: needsYou sessions, idle-but-unread
+    /// sessions (finished while unwatched), and pending mission
+    /// asks. A session counts once even if both needsYou and unread.
+    public var orangeBadgeCount: Int {
+        sessions.values.filter {
+            $0.status == "needsYou" || ($0.status == "idle" && $0.unread)
+        }.count + missions.reduce(0) { $0 + $1.asks.count }
+    }
+
+    /// Red node badge: errored sessions.
+    public var errorBadgeCount: Int {
+        sessions.values.filter { $0.status == "error" }.count
     }
 
     /// All sessions as one flat list sorted by status priority,
@@ -114,6 +128,9 @@ extension Overview {
             let pa = sessionStatusPriority(a.status)
             let pb = sessionStatusPriority(b.status)
             if pa != pb { return pa < pb }
+            // Unread idle sessions (finished unwatched) before
+            // plain idle ones.
+            if pa == 3, a.unread != b.unread { return a.unread }
             // Named projects before project-less sessions.
             let projA = a.projectTitle.isEmpty ? "\u{10FFFF}" : a.projectTitle
             let projB = b.projectTitle.isEmpty ? "\u{10FFFF}" : b.projectTitle

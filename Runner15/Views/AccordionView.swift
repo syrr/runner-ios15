@@ -53,9 +53,17 @@ struct AccordionView: View {
                                 .background(Color.accentColor.opacity(0.15))
                                 .cornerRadius(4)
                         }
-                        let attention = model.attention(for: host)
-                        if attention > 0 {
-                            Text("\(attention) 待处理")
+                        let badges = model.badges(for: host)
+                        if badges.red > 0 {
+                            Text("\(badges.red) 出错")
+                                .font(.caption2.bold())
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.red)
+                                .cornerRadius(8)
+                        }
+                        if badges.orange > 0 {
+                            Text("\(badges.orange) 待处理")
                                 .font(.caption2.bold())
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
@@ -252,15 +260,23 @@ struct SessionRow: View {
     let entry: SessionEntry
     var isCurrent = false
 
+    /// Idle but finished while unwatched.
+    private var isUnreadIdle: Bool {
+        entry.status == "idle" && entry.unread
+    }
+
     var body: some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 9, height: 9)
+            StatusDot(color: statusColor,
+                      blinking: entry.status == "starting")
+                // Fresh dot per session/status so a reused row
+                // never inherits another row's blink animation.
+                .id("\(entry.sessionId)-\(entry.status)")
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.title)
                     .font(.body.weight(
-                        entry.status == "needsYou" ? .semibold : .regular))
+                        entry.unread || entry.status == "needsYou"
+                            ? .semibold : .regular))
                     .lineLimit(1)
                 if !entry.detail.isEmpty {
                     Text(entry.detail)
@@ -272,24 +288,28 @@ struct SessionRow: View {
             Spacer()
             Text(statusText)
                 .font(.caption.weight(
-                    entry.status == "needsYou" ? .bold : .regular))
-                .foregroundColor(entry.status == "needsYou" ? .orange : .secondary)
+                    entry.status == "needsYou" || isUnreadIdle
+                        ? .bold : .regular))
+                .foregroundColor(
+                    entry.status == "needsYou" || isUnreadIdle
+                        ? .orange
+                        : entry.status == "error" ? .red : .secondary)
         }
         .padding(.vertical, 2)
         .opacity(entry.isStopped ? 0.5 : 1)
         .listRowBackground(isCurrent ? Color.accentColor.opacity(0.15) : nil)
     }
 
-    /// One status dot per row: needsYou orange, working green,
-    /// starting yellow, idle gray, stopped light gray, error red.
+    /// One status dot per row (user-finalized): error red,
+    /// needsYou / unread orange, working green, starting green
+    /// blinking, idle gray, stopped light gray, unknown gray.
     private var statusColor: Color {
         switch entry.status {
-        case "needsYou": return .orange
-        case "working": return .green
-        case "starting": return .yellow
-        case "idle": return .gray
-        case "stopped": return Color.gray.opacity(0.45)
         case "error": return .red
+        case "needsYou": return .orange
+        case "working", "starting": return .green
+        case "idle": return entry.unread ? .orange : .gray
+        case "stopped": return Color.gray.opacity(0.45)
         default: return .gray
         }
     }
@@ -301,8 +321,31 @@ struct SessionRow: View {
         case "starting": return "启动中"
         case "error": return "出错"
         case "stopped": return "已停止"
-        case "idle": return "空闲"
+        case "idle": return entry.unread ? "未读" : "空闲"
         default: return entry.status
         }
+    }
+}
+
+/// Status dot; `blinking` (starting) breathes via opacity.
+/// Callers key it by session+status so List reuse can't carry
+/// the animation onto another row.
+private struct StatusDot: View {
+    let color: Color
+    let blinking: Bool
+    @State private var dim = false
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 9, height: 9)
+            .opacity(dim ? 0.25 : 1)
+            .onAppear {
+                guard blinking else { return }
+                withAnimation(.easeInOut(duration: 0.6)
+                    .repeatForever(autoreverses: true)) {
+                    dim = true
+                }
+            }
     }
 }

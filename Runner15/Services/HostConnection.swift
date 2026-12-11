@@ -42,10 +42,22 @@ final class HostConnection: ObservableObject {
     /// Main (foreground) connection only: vibrate when a session
     /// newly needs the person. Follow connections leave this off.
     var hapticsEnabled = false
+    /// Follow-only role (badge tracking for a non-expanded node):
+    /// reconnect backoff caps at 5min instead of 60s, so a host
+    /// that's gone doesn't get knocked on every minute. The pool
+    /// flips this on promote/demote.
+    var isFollow = false
+    private var creditFlushTask: Task<Void, Never>?
     private var lastAttentionCount = 0
     private var lastHapticAt = Date.distantPast
 
     var attentionCount: Int { overview?.attentionCount ?? 0 }
+
+    var badges: HostBadges {
+        guard let overview else { return .zero }
+        return HostBadges(orange: overview.orangeBadgeCount,
+                          red: overview.errorBadgeCount)
+    }
 
     struct TerminalSink {
         var onSnapshot: (Int, Int, Int, Data, Bool, String?, Int) -> Void
@@ -81,6 +93,24 @@ final class HostConnection: ObservableObject {
         await attemptConnect()
     }
 
+    /// Revive a dead channel right now (foreground return,
+    /// pull-to-refresh, promotion from follow): closed/failed
+    /// reconnects, a pending backoff is cut short. Live or
+    /// in-progress connections (connected/connecting/pairing/
+    /// needsPin) are left alone — no gratuitous re-handshake.
+    func resumeIfDead() {
+        switch state {
+        case .idle, .failed, .closed:
+            Task { await connect() }
+        case .reconnecting:
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            Task { await attemptConnect() }
+        case .connecting, .pairing, .needsPin, .connected:
+            break
+        }
+    }
+
     private func attemptConnect() async {
         guard let pairing = PairingStore.load(for: host) else {
             state = .needsPin(message: nil)
@@ -106,17 +136,19 @@ final class HostConnection: ObservableObject {
         }
     }
 
-    /// Exponential backoff with jitter, capped at 60s. Keeps
-    /// retrying while this connection object lives; pairing
-    /// problems (unknownDevice etc.) do not come through here.
+    /// Exponential backoff with jitter, capped at 60s for main
+    /// connections and 5min for follow-only ones. Keeps retrying
+    /// while this connection object lives; pairing problems
+    /// (unknownDevice etc.) do not come through here.
     private func scheduleReconnect() {
         guard !stoppedByUser else { return }
         reconnectAttempt += 1
         state = .reconnecting(reconnectAttempt)
         let attempt = reconnectAttempt
+        let cap = isFollow ? 300.0 : 60.0
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
-            let base = min(60.0, pow(2.0, Double(attempt - 1)))
+            let base = min(cap, pow(2.0, Double(attempt - 1)))
             let delay = base * (0.5 + 0.5 * Double.random(in: 0...1))
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self, !Task.isCancelled, !self.stoppedByUser else { return }
@@ -168,6 +200,8 @@ final class HostConnection: ObservableObject {
         stoppedByUser = true
         reconnectTask?.cancel()
         reconnectTask = nil
+        creditFlushTask?.cancel()
+        creditFlushTask = nil
         receiveTask?.cancel()
         receiveTask = nil
         teardownSocket()
@@ -280,7 +314,7 @@ final class HostConnection: ObservableObject {
             "type": "hello",
             "versions": [1],
             "client": "ios",
-            "build": "Runner15-0.4.2",
+            "build": "Runner15-0.4.3",
         ])
         try await drainOutgoing()
 
@@ -407,9 +441,34 @@ final class HostConnection: ObservableObject {
         }
     }
 
+    /// Grant owed credit back, coalesced: immediately once 64 KiB
+    /// is owed, otherwise on a 75ms timer, so heavy terminal
+    /// output doesn't turn into one credit frame per output frame.
+    /// 64 KiB ≪ the 512 KiB initial credit, so the sender can't
+    /// stall waiting for a grant.
     private func flushCredit() async throws {
+        guard var current = records else { return }
+        if let frame = try current.flushCreditFrame() {
+            records = current
+            creditFlushTask?.cancel()
+            creditFlushTask = nil
+            guard let socket else { return }
+            try await socket.send(.data(frame))
+            try await drainOutgoing()
+        } else if current.pendingCredit > 0, creditFlushTask == nil {
+            creditFlushTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 75_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.creditFlushTask = nil
+                try? await self.forceFlushCredit()
+            }
+        }
+    }
+
+    private func forceFlushCredit() async throws {
         guard let socket, var current = records,
-              let frame = try current.flushCreditFrame() else { return }
+              let frame = try current.flushCreditFrame(force: true)
+        else { return }
         records = current
         try await socket.send(.data(frame))
         try await drainOutgoing()

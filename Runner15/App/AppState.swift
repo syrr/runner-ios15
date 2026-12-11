@@ -11,11 +11,15 @@ final class AppState: ObservableObject {
     let identity: IdentityKey
     let api = RunnerAPI()
     let presence = HostPresenceService()
-    /// Follow connections badging hosts that need the person.
-    let attention = AttentionMonitor()
+    /// Shared host channels: accordion main + attention follows
+    /// are the same objects, promoted/demoted in place.
+    let pool = ConnectionPool()
+    /// Follow claims badging hosts that need the person.
+    let attention: AttentionMonitor
     private var cancellables: Set<AnyCancellable> = []
 
     init() {
+        attention = AttentionMonitor(pool: pool)
         identity = IdentityKey.loadOrCreate()
         if let stored = KeychainStore.get(StorageKey.enrollment),
            let data = stored.data(using: .utf8) {

@@ -21,10 +21,15 @@ struct Runner15App: App {
                 switch phase {
                 case .active:
                     appState.presence.resume()
+                    // Revives only follow/main channels that died
+                    // while suspended; live ones keep their
+                    // handshake.
                     appState.attention.resume()
                 case .background:
                     appState.presence.pause()
-                    appState.attention.stopAll()
+                    // Follow channels are left up: iOS suspends
+                    // them, and tearing them all down here would
+                    // force a full re-handshake on every return.
                 default:
                     break
                 }

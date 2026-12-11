@@ -1,27 +1,40 @@
 import Combine
 import Foundation
 
-/// Background "follow" connections to paired online hosts so the
-/// host list can badge nodes where a session needs the person
-/// (desktop attention-dot semantics). One channel per followed
-/// host; capped, foreground only — stopAll on background/sign-out.
+/// "Follow" claims on paired online hosts so the host list can
+/// badge nodes with sessions that need the person, finished
+/// unread, or errored. Follow channels live in the shared
+/// ConnectionPool — the same objects the accordion promotes to
+/// main when a node expands, so switching nodes never tears a
+/// channel down just to rebuild it as the other role. Capped;
+/// backgrounding does not drop follows (iOS suspends them and
+/// foreground return revives only the ones that died).
 @MainActor
 final class AttentionMonitor: ObservableObject {
-    /// hostId -> attention count (needsYou sessions + mission asks)
-    @Published private(set) var counts: [String: Int] = [:]
+    /// hostId -> badge counts from the follow connection.
+    @Published private(set) var badges: [String: HostBadges] = [:]
 
-    private var follows: [String: HostConnection] = [:]
-    private var cancellables: [String: AnyCancellable] = [:]
+    private let pool: ConnectionPool
+    private var poolCancellable: AnyCancellable?
     private var lastHosts: [ComputerHost] = []
     private var lastCredential: String?
     private var lastExcluding: Set<String> = []
     private let maxFollows = 8
 
-    /// Reconcile follow connections with the current directory.
+    init(pool: ConnectionPool) {
+        self.pool = pool
+        // Any channel's overview move can change badge counts.
+        poolCancellable = pool.objectWillChange.sink { [weak self] _ in
+            self?.refreshBadges()
+        }
+    }
+
+    /// Reconcile follow claims with the current directory.
     /// `excluding` holds hosts whose main connection already
     /// tracks them (expanded accordion node, terminal node).
+    /// `reviveDead` (pull-to-refresh) cuts short follow backoffs.
     func update(hosts: [ComputerHost], credential: String,
-                excluding: Set<String>) {
+                excluding: Set<String>, reviveDead: Bool = false) {
         lastHosts = hosts
         lastCredential = credential
         lastExcluding = excluding
@@ -29,36 +42,41 @@ final class AttentionMonitor: ObservableObject {
             $0.isOnline && !$0.isSelfHost && !excluding.contains($0.id)
                 && PairingStore.load(for: $0) != nil
         }.prefix(maxFollows)
-        let wantedIds = Set(wanted.map(\.id))
 
-        for (id, connection) in follows where !wantedIds.contains(id) {
-            connection.disconnect()
-            follows[id] = nil
-            cancellables[id] = nil
-            counts[id] = nil
+        pool.setFollowClaims(Set(wanted.map(\.id)))
+        for host in wanted {
+            pool.acquire(host: host, credential: credential, main: false)
         }
-        for host in wanted where follows[host.id] == nil {
-            let connection = HostConnection(host: host, credential: credential)
-            follows[host.id] = connection
-            cancellables[host.id] = connection.$overview
-                .sink { [weak self] overview in
-                    self?.counts[host.id] = overview?.attentionCount ?? 0
-                }
-            Task { await connection.connect() }
-        }
+        if reviveDead { pool.resumeDead() }
+        refreshBadges()
     }
 
+    /// Sign-out: drop follow claims and every pooled channel.
     func stopAll() {
-        for connection in follows.values { connection.disconnect() }
-        follows = [:]
-        cancellables = [:]
-        counts = [:]
+        pool.disconnectAll()
+        badges = [:]
+        lastHosts = []
+        lastCredential = nil
+        lastExcluding = []
     }
 
-    /// Back to foreground: re-follow whatever the directory last said.
+    /// Back to foreground: reconcile claims, then revive only the
+    /// channels that actually died while suspended. Live follows
+    /// keep their handshake — no full rebuild.
     func resume() {
         guard let credential = lastCredential else { return }
         update(hosts: lastHosts, credential: credential,
                excluding: lastExcluding)
+        pool.resumeDead()
+    }
+
+    private func refreshBadges() {
+        var next: [String: HostBadges] = [:]
+        for host in lastHosts {
+            if let connection = pool.connection(for: host.id) {
+                next[host.id] = connection.badges
+            }
+        }
+        if next != badges { badges = next }
     }
 }
