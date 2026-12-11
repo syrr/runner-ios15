@@ -1,0 +1,43 @@
+name: Runner15
+options:
+  bundleIdPrefix: com.syrr
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+targets:
+  Runner15:
+    type: application
+    platform: iOS
+    sources:
+      - path: Runner15
+    info:
+      path: Runner15/Info.plist
+      properties:
+        CFBundleDisplayName: Runner15
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIRequiresFullScreen: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.syrr.runner15
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+schemes:
+  Runner15:
+    build:
+      targets:
+        Runner15: all
+    run:
+      config: Debug
+    archive:
+      config: Release
