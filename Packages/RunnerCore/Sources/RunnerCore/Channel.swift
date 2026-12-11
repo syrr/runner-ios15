@@ -33,7 +33,7 @@ public enum ChannelFrame {
                 String(decoding: frame.dropFirst(), as: UTF8.self))
         }
         guard first == kind else { throw ChannelError.badHandshake }
-        return frame.dropFirst()
+        return Data(frame.dropFirst())
     }
 }
 

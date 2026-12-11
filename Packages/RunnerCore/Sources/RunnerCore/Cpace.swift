@@ -50,7 +50,7 @@ public struct Cpace {
     public init(prs: Data, ci: Data, sid: Data, scalarSource: Data) throws {
         precondition(scalarSource.count == 32)
         _ = Self.sodiumReady
-        var source = scalarSource
+        var source = Data(scalarSource)
         source[31] &= 15
         // Scalar::from_bytes_mod_order equivalent: reduce the 32-byte
         // little-endian value modulo L via the 64-byte reduce entry point.
