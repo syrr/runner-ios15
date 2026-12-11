@@ -109,8 +109,8 @@ final class AccordionModel: ObservableObject {
         guard host.isOnline, !host.isSelfHost else { return }
         if expandedHostId == host.id {
             expandedHostId = nil
-            updateAttention()
             syncClaims()
+            updateAttention()
         } else {
             expand(host)
         }
@@ -119,8 +119,8 @@ final class AccordionModel: ObservableObject {
     func expand(_ host: ComputerHost) {
         expandedHostId = host.id
         ensureConnection(host)
-        updateAttention()
         syncClaims()
+        updateAttention()
     }
 
     // MARK: Terminal
@@ -131,8 +131,8 @@ final class AccordionModel: ObservableObject {
         terminalSessionId = sessionId
         let connection = ensureConnection(host)
         showTerminal = true
-        updateAttention()
         syncClaims()
+        updateAttention()
         // Opening clears the unread (finished-unwatched) mark.
         // Fire-and-forget: failure is silent, the status push
         // will correct the row either way.
@@ -151,8 +151,8 @@ final class AccordionModel: ObservableObject {
     /// connection so its session list remains live.
     func closeTerminal() {
         showTerminal = false
-        updateAttention()
         syncClaims()
+        updateAttention()
     }
 
     // MARK: Connections

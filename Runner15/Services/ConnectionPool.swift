@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import RunnerCore
 
 /// Node-row badge counts for one host.
 struct HostBadges: Equatable {
@@ -18,8 +19,7 @@ struct HostBadges: Equatable {
 final class ConnectionPool: ObservableObject {
     private var connections: [String: HostConnection] = [:]
     private var cancellables: [String: AnyCancellable] = [:]
-    private var mainClaims: Set<String> = []
-    private var followClaims: Set<String> = []
+    private var claims = ConnectionClaims()
 
     func connection(for hostId: String) -> HostConnection? {
         connections[hostId]
@@ -31,6 +31,10 @@ final class ConnectionPool: ObservableObject {
     @discardableResult
     func acquire(host: ComputerHost, credential: String,
                  main: Bool) -> HostConnection {
+        // Claim first: a following setFollowClaims/setMainClaims
+        // reconcile prunes unclaimed channels, and the caller may
+        // not have synced this side's claim set yet.
+        claims.acquire(host.id, main: main)
         let connection: HostConnection
         if let existing = connections[host.id] {
             connection = existing
@@ -41,7 +45,7 @@ final class ConnectionPool: ObservableObject {
             cancellables[host.id] = connection.objectWillChange
                 .sink { [weak self] _ in self?.objectWillChange.send() }
         }
-        let isMain = main || mainClaims.contains(host.id)
+        let isMain = claims.isMain(host.id)
         let wasFollow = connection.isFollow
         connection.isFollow = !isMain
         connection.hapticsEnabled = isMain
@@ -58,14 +62,14 @@ final class ConnectionPool: ObservableObject {
     /// Accordion side: hosts that must keep a main connection
     /// (expanded node, terminal node).
     func setMainClaims(_ ids: Set<String>) {
-        mainClaims = ids
+        claims.setMain(ids)
         refreshRoles()
         prune()
     }
 
     /// Attention side: hosts that must keep a follow connection.
     func setFollowClaims(_ ids: Set<String>) {
-        followClaims = ids
+        claims.setFollow(ids)
         refreshRoles()
         prune()
     }
@@ -76,7 +80,7 @@ final class ConnectionPool: ObservableObject {
     /// so returning to the app doesn't rebuild every channel.
     func resumeDead() {
         for (id, connection) in connections
-        where mainClaims.contains(id) || followClaims.contains(id) {
+        where claims.keep.contains(id) {
             connection.resumeIfDead()
         }
     }
@@ -86,20 +90,19 @@ final class ConnectionPool: ObservableObject {
         for connection in connections.values { connection.disconnect() }
         connections = [:]
         cancellables = [:]
-        mainClaims = []
-        followClaims = []
+        claims.removeAll()
     }
 
     private func refreshRoles() {
         for (id, connection) in connections {
-            let isMain = mainClaims.contains(id)
+            let isMain = claims.isMain(id)
             connection.isFollow = !isMain
             connection.hapticsEnabled = isMain
         }
     }
 
     private func prune() {
-        let keep = mainClaims.union(followClaims)
+        let keep = claims.keep
         for (id, connection) in connections where !keep.contains(id) {
             connection.disconnect()
             connections[id] = nil
