@@ -276,36 +276,6 @@ private struct TerminalPage: View {
     }
 }
 
-/// TerminalView that can become first responder without raising
-/// the keyboard: long-press selection while the keyboard is hidden
-/// must not pop it up (SwiftTerm's long-press handler calls
-/// becomeFirstResponder for the context menu). While suppressed,
-/// input view/accessory are empty; a tap clears suppression and
-/// the keyboard returns.
-private final class RunnerTerminalView: TerminalView {
-    var suppressKeyboard = false {
-        didSet {
-            if oldValue != suppressKeyboard { reloadInputViews() }
-        }
-    }
-    private let emptyInputView = UIView(frame: .zero)
-
-    override var inputView: UIView? {
-        get { suppressKeyboard ? emptyInputView : super.inputView }
-        set { super.inputView = newValue }
-    }
-
-    override var inputAccessoryView: UIView? {
-        get { suppressKeyboard ? nil : super.inputAccessoryView }
-        set { super.inputAccessoryView = newValue }
-    }
-
-    override func resignFirstResponder() -> Bool {
-        suppressKeyboard = false
-        return super.resignFirstResponder()
-    }
-}
-
 /// SwiftTerm view host. Rebuilds the TerminalView when the controller
 /// bumps `generation` (snapshot replay into a fresh emulator).
 private struct TerminalRepresentable: UIViewRepresentable {
@@ -353,6 +323,13 @@ private struct TerminalRepresentable: UIViewRepresentable {
         private weak var altScreenPanGesture: UIPanGestureRecognizer?
         private weak var longPressObserver: UILongPressGestureRecognizer?
         private weak var tapObserver: UITapGestureRecognizer?
+        // Keyboard suppression for long-press selection: SwiftTerm's
+        // inputView/inputAccessoryView are public but not open, so
+        // suppression swaps them on the instance instead of a
+        // subclass override.
+        private var keyboardSuppressed = false
+        private var shortcutBar: ShortcutBar?
+        private let emptyInputView = UIView(frame: .zero)
         private var arrowRemainder: CGFloat = 0
         private var altPanTravel = CGPoint.zero
         private var altPanHorizontal = false
@@ -377,7 +354,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
             guard generation != controller.generation else { return }
             generation = controller.generation
             let wasFirstResponder = container.terminalView?.isFirstResponder ?? false
-            let terminal = RunnerTerminalView(
+            let terminal = TerminalView(
                 frame: container.bounds,
                 font: UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular))
             terminal.terminalDelegate = self
@@ -389,9 +366,11 @@ private struct TerminalRepresentable: UIViewRepresentable {
             // scrolling. Off, single-finger drag scrolls the
             // scrollback and selection is long-press / double-tap.
             terminal.allowMouseReporting = false
-            terminal.inputAccessoryView = ShortcutBar(
+            keyboardSuppressed = false
+            shortcutBar = ShortcutBar(
                 terminalView: terminal,
                 send: { [weak controller] data in controller?.input(data) })
+            terminal.inputAccessoryView = shortcutBar
             container.install(terminal)
             controller.terminalView = terminal
             installGestures(on: terminal)
@@ -452,18 +431,26 @@ private struct TerminalRepresentable: UIViewRepresentable {
             _ gesture: UILongPressGestureRecognizer
         ) {
             guard gesture.state == .began,
-                  let terminal = gesture.view as? RunnerTerminalView,
-                  !terminal.isFirstResponder
+                  let terminal = gesture.view as? TerminalView,
+                  !terminal.isFirstResponder, !keyboardSuppressed
             else { return }
-            terminal.suppressKeyboard = true
+            // Become first responder (for SwiftTerm's menu) with an
+            // empty input view: selection without the keyboard.
+            keyboardSuppressed = true
+            terminal.inputView = emptyInputView
+            terminal.inputAccessoryView = nil
+            terminal.reloadInputViews()
         }
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended,
-                  let terminal = gesture.view as? RunnerTerminalView,
-                  terminal.suppressKeyboard
+                  let terminal = gesture.view as? TerminalView,
+                  keyboardSuppressed
             else { return }
-            terminal.suppressKeyboard = false
+            keyboardSuppressed = false
+            terminal.inputView = nil
+            terminal.inputAccessoryView = shortcutBar
+            terminal.reloadInputViews()
             if !terminal.isFirstResponder {
                 terminal.becomeFirstResponder()
             }
