@@ -462,8 +462,15 @@ private struct TerminalRepresentable: UIViewRepresentable {
             guard gestureRecognizer === altScreenPanGesture,
                   let terminal = gestureRecognizer.view as? TerminalView
             else { return true }
-            // Selection drag-extend wins over arrow paging.
-            return terminal.getTerminal().isCurrentBufferAlternate
+            // Selection drag-extend wins over scroll paging. The
+            // no-scrollback clause covers full-screen TUIs whose
+            // alternate-screen switch predates the snapshot replay,
+            // so the emulator never saw it: there is nothing for
+            // the scroll view to scroll either way.
+            let noScrollback = terminal.contentSize.height
+                <= terminal.bounds.height + 1
+            return (terminal.getTerminal().isCurrentBufferAlternate
+                    || noScrollback)
                 && !terminal.selection.active
         }
 
@@ -492,13 +499,15 @@ private struct TerminalRepresentable: UIViewRepresentable {
                             ObjectIdentifier(pan)]
         }
 
-        /// Vertical drag in the alternate screen as scrolling:
-        /// fingers down reveals older content, up returns. TUIs
-        /// with mouse mode scroll on wheel events (arrow keys just
-        /// move their input cursor/history), so send wheel ticks
-        /// when the app asked for mouse reporting, arrow keys
-        /// otherwise. `points` is accumulated drag distance;
-        /// returns the sub-line remainder for the next event.
+        /// Vertical drag in a full-screen TUI as scrolling: fingers
+        /// down reveals older content, up returns. Agent TUIs
+        /// scroll on mouse wheel ticks (arrow keys just move their
+        /// input cursor/history), so send SGR wheel events
+        /// directly. Not gated on the emulator's mouseMode: the
+        /// snapshot replay may not restore the mode the app set on
+        /// the host, while the app itself still expects wheel
+        /// input. `points` is accumulated drag distance; returns
+        /// the sub-line remainder for the next event.
         private func sendScrollLines(points: CGFloat,
                                      lineHeight: CGFloat,
                                      terminal: TerminalView) -> CGFloat {
@@ -506,22 +515,11 @@ private struct TerminalRepresentable: UIViewRepresentable {
             guard lines != 0 else { return points }
             let capped = max(-10, min(10, lines))
             let emulator = terminal.getTerminal()
-            if emulator.mouseMode != .off {
-                // Wheel up = 64, wheel down = 65, at screen center.
-                let button = capped > 0 ? 64 : 65
-                for _ in 0..<abs(capped) {
-                    emulator.sendEvent(
-                        buttonFlags: button,
-                        x: max(emulator.cols / 2, 0),
-                        y: max(emulator.rows / 2, 0),
-                        pixelX: Int(terminal.bounds.width / 2),
-                        pixelY: Int(terminal.bounds.height / 2))
-                }
-            } else {
-                let sequence = capped > 0 ? "\u{1B}[A" : "\u{1B}[B"
-                controller.input(Data(
-                    String(repeating: sequence, count: abs(capped)).utf8))
-            }
+            // Wheel up = 64, wheel down = 65, at screen center.
+            let button = capped > 0 ? 64 : 65
+            let sequence = "\u{1B}[<\(button);\(emulator.cols / 2 + 1);\(emulator.rows / 2 + 1)M"
+            controller.input(Data(
+                String(repeating: sequence, count: abs(capped)).utf8))
             return points - CGFloat(lines) * lineHeight
         }
 
@@ -596,10 +594,12 @@ private struct TerminalRepresentable: UIViewRepresentable {
                 }
                 guard twoFingerMode == .scroll else { return }
                 let lineHeight = max(terminal.font.lineHeight, 1)
-                // Alternate screen (full-screen TUI) has no
-                // scrollback; scroll it via wheel/arrow instead,
-                // same as the single-finger drag there.
-                if terminal.getTerminal().isCurrentBufferAlternate {
+                // Full-screen TUI (alternate screen, or no
+                // scrollback after snapshot replay) scrolls via
+                // wheel events, same as the single-finger drag.
+                if terminal.getTerminal().isCurrentBufferAlternate
+                    || terminal.contentSize.height
+                        <= terminal.bounds.height + 1 {
                     scrollRemainder = sendScrollLines(
                         points: scrollRemainder + translation.y,
                         lineHeight: lineHeight,
