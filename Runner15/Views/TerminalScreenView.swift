@@ -276,6 +276,36 @@ private struct TerminalPage: View {
     }
 }
 
+/// TerminalView that can become first responder without raising
+/// the keyboard: long-press selection while the keyboard is hidden
+/// must not pop it up (SwiftTerm's long-press handler calls
+/// becomeFirstResponder for the context menu). While suppressed,
+/// input view/accessory are empty; a tap clears suppression and
+/// the keyboard returns.
+private final class RunnerTerminalView: TerminalView {
+    var suppressKeyboard = false {
+        didSet {
+            if oldValue != suppressKeyboard { reloadInputViews() }
+        }
+    }
+    private let emptyInputView = UIView(frame: .zero)
+
+    override var inputView: UIView? {
+        get { suppressKeyboard ? emptyInputView : super.inputView }
+        set { super.inputView = newValue }
+    }
+
+    override var inputAccessoryView: UIView? {
+        get { suppressKeyboard ? nil : super.inputAccessoryView }
+        set { super.inputAccessoryView = newValue }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        suppressKeyboard = false
+        return super.resignFirstResponder()
+    }
+}
+
 /// SwiftTerm view host. Rebuilds the TerminalView when the controller
 /// bumps `generation` (snapshot replay into a fresh emulator).
 private struct TerminalRepresentable: UIViewRepresentable {
@@ -321,6 +351,8 @@ private struct TerminalRepresentable: UIViewRepresentable {
         private weak var pinchGesture: UIPinchGestureRecognizer?
         private weak var twoFingerPanGesture: UIPanGestureRecognizer?
         private weak var altScreenPanGesture: UIPanGestureRecognizer?
+        private weak var longPressObserver: UILongPressGestureRecognizer?
+        private weak var tapObserver: UITapGestureRecognizer?
         private var arrowRemainder: CGFloat = 0
         private var altPanTravel = CGPoint.zero
         private var altPanHorizontal = false
@@ -345,7 +377,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
             guard generation != controller.generation else { return }
             generation = controller.generation
             let wasFirstResponder = container.terminalView?.isFirstResponder ?? false
-            let terminal = TerminalView(
+            let terminal = RunnerTerminalView(
                 frame: container.bounds,
                 font: UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular))
             terminal.terminalDelegate = self
@@ -389,7 +421,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
             twoFingerPanGesture = pan
             // Alternate screen has no scrollback and the scroll
             // view has nothing to scroll, so single-finger drag
-            // there becomes arrow keys (TUI paging). The scroll
+            // there becomes wheel/arrow scrolling. The scroll
             // pan waits for this to fail; outside the alternate
             // screen it fails immediately in shouldBegin.
             let altPan = UIPanGestureRecognizer(
@@ -399,6 +431,42 @@ private struct TerminalRepresentable: UIViewRepresentable {
             terminal.addGestureRecognizer(altPan)
             altScreenPanGesture = altPan
             terminal.panGestureRecognizer.require(toFail: altPan)
+            // Long-press selection must not raise/hide the keyboard.
+            // Ours fires before SwiftTerm's 0.7s long-press; if the
+            // keyboard is hidden, suppress it for the menu/selection.
+            // A later tap clears suppression and raises it.
+            let longPress = UILongPressGestureRecognizer(
+                target: self, action: #selector(handleLongPress(_:)))
+            longPress.minimumPressDuration = 0.45
+            longPress.delegate = self
+            terminal.addGestureRecognizer(longPress)
+            longPressObserver = longPress
+            let tap = UITapGestureRecognizer(
+                target: self, action: #selector(handleTap(_:)))
+            tap.delegate = self
+            terminal.addGestureRecognizer(tap)
+            tapObserver = tap
+        }
+
+        @objc private func handleLongPress(
+            _ gesture: UILongPressGestureRecognizer
+        ) {
+            guard gesture.state == .began,
+                  let terminal = gesture.view as? RunnerTerminalView,
+                  !terminal.isFirstResponder
+            else { return }
+            terminal.suppressKeyboard = true
+        }
+
+        @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended,
+                  let terminal = gesture.view as? RunnerTerminalView,
+                  terminal.suppressKeyboard
+            else { return }
+            terminal.suppressKeyboard = false
+            if !terminal.isFirstResponder {
+                terminal.becomeFirstResponder()
+            }
         }
 
         func gestureRecognizerShouldBegin(
@@ -416,9 +484,17 @@ private struct TerminalRepresentable: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool {
-            // Only pinch + two-finger pan run together (arbitrated
-            // by TwoFingerMode); everything else is exclusive so a
-            // drag is never both a scroll and a selection.
+            // Pinch + two-finger pan run together (arbitrated by
+            // TwoFingerMode); the tap/long-press observers only
+            // watch, so they run alongside SwiftTerm's own. Every
+            // other pair is exclusive so a drag is never both a
+            // scroll and a selection.
+            if gestureRecognizer === tapObserver
+                || other === tapObserver
+                || gestureRecognizer === longPressObserver
+                || other === longPressObserver {
+                return true
+            }
             let pair: Set<ObjectIdentifier> = [
                 ObjectIdentifier(gestureRecognizer),
                 ObjectIdentifier(other),
@@ -429,18 +505,36 @@ private struct TerminalRepresentable: UIViewRepresentable {
                             ObjectIdentifier(pan)]
         }
 
-        /// Vertical drag in the alternate screen as arrow keys:
-        /// fingers down pages up (older content), up pages down.
-        /// `points` is accumulated drag distance; returns the
-        /// sub-line remainder to carry into the next event.
-        private func sendArrowLines(points: CGFloat,
-                                    lineHeight: CGFloat) -> CGFloat {
+        /// Vertical drag in the alternate screen as scrolling:
+        /// fingers down reveals older content, up returns. TUIs
+        /// with mouse mode scroll on wheel events (arrow keys just
+        /// move their input cursor/history), so send wheel ticks
+        /// when the app asked for mouse reporting, arrow keys
+        /// otherwise. `points` is accumulated drag distance;
+        /// returns the sub-line remainder for the next event.
+        private func sendScrollLines(points: CGFloat,
+                                     lineHeight: CGFloat,
+                                     terminal: TerminalView) -> CGFloat {
             let lines = Int(points / lineHeight)
             guard lines != 0 else { return points }
             let capped = max(-10, min(10, lines))
-            let sequence = capped > 0 ? "\u{1B}[A" : "\u{1B}[B"
-            controller.input(Data(
-                String(repeating: sequence, count: abs(capped)).utf8))
+            let emulator = terminal.getTerminal()
+            if emulator.mouseMode != .off {
+                // Wheel up = 64, wheel down = 65, at screen center.
+                let button = capped > 0 ? 64 : 65
+                for _ in 0..<abs(capped) {
+                    emulator.sendEvent(
+                        buttonFlags: button,
+                        x: max(emulator.cols / 2, 0),
+                        y: max(emulator.rows / 2, 0),
+                        pixelX: Int(terminal.bounds.width / 2),
+                        pixelY: Int(terminal.bounds.height / 2))
+                }
+            } else {
+                let sequence = capped > 0 ? "\u{1B}[A" : "\u{1B}[B"
+                controller.input(Data(
+                    String(repeating: sequence, count: abs(capped)).utf8))
+            }
             return points - CGFloat(lines) * lineHeight
         }
 
@@ -464,9 +558,10 @@ private struct TerminalRepresentable: UIViewRepresentable {
                     altPanHorizontal = true
                 }
                 guard !altPanHorizontal else { return }
-                arrowRemainder = sendArrowLines(
+                arrowRemainder = sendScrollLines(
                     points: arrowRemainder + translation.y,
-                    lineHeight: max(terminal.font.lineHeight, 1))
+                    lineHeight: max(terminal.font.lineHeight, 1),
+                    terminal: terminal)
             case .ended, .cancelled, .failed:
                 arrowRemainder = 0
                 altPanTravel = .zero
@@ -515,12 +610,13 @@ private struct TerminalRepresentable: UIViewRepresentable {
                 guard twoFingerMode == .scroll else { return }
                 let lineHeight = max(terminal.font.lineHeight, 1)
                 // Alternate screen (full-screen TUI) has no
-                // scrollback; page it with arrow keys instead,
+                // scrollback; scroll it via wheel/arrow instead,
                 // same as the single-finger drag there.
                 if terminal.getTerminal().isCurrentBufferAlternate {
-                    scrollRemainder = sendArrowLines(
+                    scrollRemainder = sendScrollLines(
                         points: scrollRemainder + translation.y,
-                        lineHeight: lineHeight)
+                        lineHeight: lineHeight,
+                        terminal: terminal)
                     gesture.setTranslation(.zero, in: terminal)
                     return
                 }
