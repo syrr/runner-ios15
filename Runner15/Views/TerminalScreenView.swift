@@ -300,6 +300,13 @@ private struct TerminalRepresentable: UIViewRepresentable {
         private var twoFingerMode: TwoFingerMode = .undecided
         private var pinchBase: Double?
         private var scrollRemainder: CGFloat = 0
+        // Recognizers we install, kept to arbitrate simultaneity.
+        private weak var pinchGesture: UIPinchGestureRecognizer?
+        private weak var twoFingerPanGesture: UIPanGestureRecognizer?
+        private weak var altScreenPanGesture: UIPanGestureRecognizer?
+        private var arrowRemainder: CGFloat = 0
+        private var altPanTravel = CGPoint.zero
+        private var altPanHorizontal = false
 
         func applyFont(_ container: TerminalContainerView) {
             guard let terminal = container.terminalView else { return }
@@ -327,40 +334,129 @@ private struct TerminalRepresentable: UIViewRepresentable {
             terminal.terminalDelegate = self
             terminal.nativeBackgroundColor = .black
             terminal.nativeForegroundColor = .white
+            // No mouse reporting: agent TUIs enable mouse mode, and
+            // with reporting on, every drag is forwarded as a mouse
+            // drag, so the TUI selects text instead of the view
+            // scrolling. Off, single-finger drag scrolls the
+            // scrollback and selection is long-press / double-tap.
+            terminal.allowMouseReporting = false
             terminal.inputAccessoryView = ShortcutBar(
                 terminalView: terminal,
                 send: { [weak controller] data in controller?.input(data) })
             container.install(terminal)
             controller.terminalView = terminal
-            installTwoFingerGestures(on: terminal)
+            installGestures(on: terminal)
             if (wasFirstResponder || generation == 0), !controller.isStopped {
                 DispatchQueue.main.async { terminal.becomeFirstResponder() }
             }
         }
 
-        // MARK: Two-finger pinch (font) vs pan (scrollback)
+        // MARK: Gestures: pinch (font), pans (scroll)
 
-        private func installTwoFingerGestures(on terminal: TerminalView) {
+        private func installGestures(on terminal: TerminalView) {
             // Keep the scroll view's own pan single-finger so the
-            // two-finger pan below is not stolen.
+            // two-finger pan below is not stolen. That pan is the
+            // single-finger scrollback scroll in the normal buffer.
             terminal.panGestureRecognizer.maximumNumberOfTouches = 1
             let pinch = UIPinchGestureRecognizer(
                 target: self, action: #selector(handlePinch(_:)))
             pinch.delegate = self
             terminal.addGestureRecognizer(pinch)
+            pinchGesture = pinch
             let pan = UIPanGestureRecognizer(
                 target: self, action: #selector(handleTwoFingerPan(_:)))
             pan.minimumNumberOfTouches = 2
             pan.maximumNumberOfTouches = 2
             pan.delegate = self
             terminal.addGestureRecognizer(pan)
+            twoFingerPanGesture = pan
+            // Alternate screen has no scrollback and the scroll
+            // view has nothing to scroll, so single-finger drag
+            // there becomes arrow keys (TUI paging). The scroll
+            // pan waits for this to fail; outside the alternate
+            // screen it fails immediately in shouldBegin.
+            let altPan = UIPanGestureRecognizer(
+                target: self, action: #selector(handleAltScreenPan(_:)))
+            altPan.maximumNumberOfTouches = 1
+            altPan.delegate = self
+            terminal.addGestureRecognizer(altPan)
+            altScreenPanGesture = altPan
+            terminal.panGestureRecognizer.require(toFail: altPan)
+        }
+
+        func gestureRecognizerShouldBegin(
+            _ gestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            guard gestureRecognizer === altScreenPanGesture,
+                  let terminal = gestureRecognizer.view as? TerminalView
+            else { return true }
+            // Selection drag-extend wins over arrow paging.
+            return terminal.getTerminal().isCurrentBufferAlternate
+                && !terminal.selection.active
         }
 
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool {
-            true
+            // Only pinch + two-finger pan run together (arbitrated
+            // by TwoFingerMode); everything else is exclusive so a
+            // drag is never both a scroll and a selection.
+            let pair: Set<ObjectIdentifier> = [
+                ObjectIdentifier(gestureRecognizer),
+                ObjectIdentifier(other),
+            ]
+            guard let pinch = pinchGesture,
+                  let pan = twoFingerPanGesture else { return false }
+            return pair == [ObjectIdentifier(pinch),
+                            ObjectIdentifier(pan)]
+        }
+
+        /// Vertical drag in the alternate screen as arrow keys:
+        /// fingers down pages up (older content), up pages down.
+        /// `points` is accumulated drag distance; returns the
+        /// sub-line remainder to carry into the next event.
+        private func sendArrowLines(points: CGFloat,
+                                    lineHeight: CGFloat) -> CGFloat {
+            let lines = Int(points / lineHeight)
+            guard lines != 0 else { return points }
+            let capped = max(-10, min(10, lines))
+            let sequence = capped > 0 ? "\u{1B}[A" : "\u{1B}[B"
+            controller.input(Data(
+                String(repeating: sequence, count: abs(capped)).utf8))
+            return points - CGFloat(lines) * lineHeight
+        }
+
+        @objc private func handleAltScreenPan(
+            _ gesture: UIPanGestureRecognizer
+        ) {
+            guard let terminal = gesture.view as? TerminalView else { return }
+            switch gesture.state {
+            case .began:
+                arrowRemainder = 0
+                altPanTravel = .zero
+                altPanHorizontal = false
+            case .changed:
+                let translation = gesture.translation(in: terminal)
+                gesture.setTranslation(.zero, in: terminal)
+                altPanTravel.x += translation.x
+                altPanTravel.y += translation.y
+                if !altPanHorizontal,
+                   abs(altPanTravel.x) > abs(altPanTravel.y),
+                   abs(altPanTravel.x) > 12 {
+                    altPanHorizontal = true
+                }
+                guard !altPanHorizontal else { return }
+                arrowRemainder = sendArrowLines(
+                    points: arrowRemainder + translation.y,
+                    lineHeight: max(terminal.font.lineHeight, 1))
+            case .ended, .cancelled, .failed:
+                arrowRemainder = 0
+                altPanTravel = .zero
+                altPanHorizontal = false
+            default:
+                break
+            }
         }
 
         @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
@@ -400,12 +496,17 @@ private struct TerminalRepresentable: UIViewRepresentable {
                     twoFingerMode = .scroll
                 }
                 guard twoFingerMode == .scroll else { return }
-                // Alternate screen (full-screen TUI) has no
-                // scrollback; do nothing there rather than
-                // injecting wheel/arrow sequences.
-                guard !terminal.getTerminal().isCurrentBufferAlternate
-                else { return }
                 let lineHeight = max(terminal.font.lineHeight, 1)
+                // Alternate screen (full-screen TUI) has no
+                // scrollback; page it with arrow keys instead,
+                // same as the single-finger drag there.
+                if terminal.getTerminal().isCurrentBufferAlternate {
+                    scrollRemainder = sendArrowLines(
+                        points: scrollRemainder + translation.y,
+                        lineHeight: lineHeight)
+                    gesture.setTranslation(.zero, in: terminal)
+                    return
+                }
                 scrollRemainder += translation.y
                 gesture.setTranslation(.zero, in: terminal)
                 let lines = Int(scrollRemainder / lineHeight)
