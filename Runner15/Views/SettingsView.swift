@@ -1,9 +1,19 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @State private var showSignOutConfirm = false
     @AppStorage("terminalFontSize") private var fontSize = 13.0
+    @State private var updateState: UpdateState = .idle
+
+    private enum UpdateState: Equatable {
+        case idle
+        case checking
+        case upToDate
+        case available(version: String, ipaURL: URL)
+        case failed(String)
+    }
 
     var body: some View {
         List {
@@ -40,6 +50,7 @@ struct SettingsView: View {
                     Spacer()
                     Text(versionText).foregroundColor(.secondary)
                 }
+                updateRow
                 Text("非官方 iOS 15 客户端，基于 Runner 公开远程协议实现。")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -64,6 +75,130 @@ struct SettingsView: View {
         } message: {
             Text("将从账号中移除本设备（身份密钥保留，重新连接时指纹不变）。")
         }
+    }
+
+    // MARK: Update check (GitHub Releases + TrollStore install)
+
+    @ViewBuilder
+    private var updateRow: some View {
+        switch updateState {
+        case .idle:
+            Button("检查更新") { checkForUpdate() }
+        case .checking:
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("正在检查更新…").foregroundColor(.secondary)
+            }
+        case .upToDate:
+            HStack {
+                Text("已是最新版本").foregroundColor(.secondary)
+                Spacer()
+                Button("重新检查") { checkForUpdate() }
+            }
+        case .available(let version, let ipaURL):
+            VStack(alignment: .leading, spacing: 8) {
+                Text("发现新版本 \(version)")
+                Button("通过 TrollStore 安装") {
+                    installViaTrollStore(ipaURL)
+                }
+                Button("下载 IPA") {
+                    UIApplication.shared.open(ipaURL)
+                }
+                .foregroundColor(.secondary)
+            }
+        case .failed(let message):
+            HStack {
+                Text(message).foregroundColor(.red)
+                Spacer()
+                Button("重试") { checkForUpdate() }
+            }
+        }
+    }
+
+    private func checkForUpdate() {
+        updateState = .checking
+        Task {
+            do {
+                let release = try await Self.fetchLatestRelease()
+                let current = Bundle.main.infoDictionary?[
+                    "CFBundleShortVersionString"] as? String ?? "0"
+                if Self.isNewer(release.version, than: current) {
+                    updateState = .available(
+                        version: release.version, ipaURL: release.ipaURL)
+                } else {
+                    updateState = .upToDate
+                }
+            } catch {
+                updateState = .failed("检查更新失败")
+            }
+        }
+    }
+
+    /// TrollStore 1.3+ claims the apple-magnifier scheme for
+    /// installing an IPA from a URL.
+    private func installViaTrollStore(_ ipaURL: URL) {
+        var components = URLComponents()
+        components.scheme = "apple-magnifier"
+        components.host = "install"
+        components.queryItems = [
+            URLQueryItem(name: "url", value: ipaURL.absoluteString),
+        ]
+        if let url = components.url {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    private struct LatestRelease {
+        let version: String
+        let ipaURL: URL
+    }
+
+    private static func fetchLatestRelease() async throws -> LatestRelease {
+        let api = URL(string:
+            "https://api.github.com/repos/syrr/runner-ios15/releases/latest")!
+        var request = URLRequest(url: api)
+        request.setValue("application/vnd.github+json",
+                         forHTTPHeaderField: "Accept")
+        let (data, _) = try await URLSession.shared.data(for: request)
+        struct Release: Decodable {
+            struct Asset: Decodable {
+                let name: String
+                let browserDownloadURL: URL
+                enum CodingKeys: String, CodingKey {
+                    case name
+                    case browserDownloadURL = "browser_download_url"
+                }
+            }
+            let tagName: String
+            let assets: [Asset]
+            enum CodingKeys: String, CodingKey {
+                case tagName = "tag_name"
+                case assets
+            }
+        }
+        let release = try JSONDecoder().decode(Release.self, from: data)
+        guard let ipa = release.assets.first(where: {
+            $0.name.hasSuffix(".ipa")
+        }) else {
+            throw URLError(.resourceUnavailable)
+        }
+        let version = release.tagName.hasPrefix("v")
+            ? String(release.tagName.dropFirst())
+            : release.tagName
+        return LatestRelease(version: version,
+                             ipaURL: ipa.browserDownloadURL)
+    }
+
+    private static func isNewer(_ candidate: String,
+                                than current: String) -> Bool {
+        let a = candidate.split(separator: ".").map { Int($0) ?? 0 }
+        let b = current.split(separator: ".").map { Int($0) ?? 0 }
+        for index in 0..<max(a.count, b.count) {
+            let x = index < a.count ? a[index] : 0
+            let y = index < b.count ? b[index] : 0
+            if x != y { return x > y }
+        }
+        return false
     }
 
     private var versionText: String {

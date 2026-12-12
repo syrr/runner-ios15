@@ -10,6 +10,7 @@ struct TerminalScreenView: View {
     @ObservedObject var model: AccordionModel
     @AppStorage("terminalFontSize") private var fontSize = 13.0
     @State private var drawerOpen = false
+    @State private var keyboardVisible = false
 
     private var connection: HostConnection? { model.terminalConnection }
     private var sessionId: String? { model.terminalSessionId }
@@ -58,6 +59,21 @@ struct TerminalScreenView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
+        // Title bar and keyboard never show together: while typing,
+        // the bar's height goes to the terminal.
+        .navigationBarHidden(keyboardVisible)
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillShowNotification)) { _ in
+            withAnimation(.easeInOut(duration: 0.2)) {
+                keyboardVisible = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeInOut(duration: 0.2)) {
+                keyboardVisible = false
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button {
@@ -253,6 +269,7 @@ private struct TerminalPage: View {
     private func banner(_ text: String, color: SwiftUI.Color) -> some View {
         Text(text)
             .font(.caption)
+            .lineLimit(1)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
             .background(color.opacity(0.2))
@@ -583,7 +600,7 @@ private final class ShortcutBar: UIView {
     init(terminalView: TerminalView, send: @escaping (Data) -> Void) {
         self.terminalView = terminalView
         self.send = send
-        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 44))
+        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 36))
         backgroundColor = UIColor.secondarySystemBackground
         autoresizingMask = .flexibleWidth
 

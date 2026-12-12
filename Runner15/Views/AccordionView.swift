@@ -17,11 +17,14 @@ struct AccordionView: View {
                     Text(errorMessage).foregroundColor(.red)
                 }
             }
-            Section(header: Text("节点")) {
-                if model.hosts.isEmpty && !model.isLoadingHosts {
+            Section {
+                // The self host is shown in the home title bar,
+                // not as a node row.
+                let remoteHosts = model.hosts.filter { !$0.isSelfHost }
+                if remoteHosts.isEmpty && !model.isLoadingHosts {
                     Text("暂无节点").foregroundColor(.secondary)
                 }
-                ForEach(model.hosts) { host in
+                ForEach(remoteHosts) { host in
                     hostRow(host)
                     if model.expandedHostId == host.id {
                         expandedContent(host)
@@ -46,13 +49,6 @@ struct AccordionView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(host.name).font(.headline)
-                        if host.isSelfHost {
-                            Text("本设备")
-                                .font(.caption2)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.15))
-                                .cornerRadius(4)
-                        }
                         let badges = model.badges(for: host)
                         if badges.red > 0 {
                             Text("\(badges.red) 出错")
@@ -74,11 +70,7 @@ struct AccordionView: View {
                     Text(detailLine(host))
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    if !isOnline(host), let lastSeen = host.lastSeenAt {
-                        Text("上次在线 \(lastSeen)")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
+                        .lineLimit(1)
                 }
                 Spacer()
                 if expandable {
@@ -105,7 +97,15 @@ struct AccordionView: View {
         host.isOnline || (host.isSelfHost && appState.presenceConnected)
     }
 
+    /// Second (last) line of the host row: system detail while
+    /// online, last-seen while offline.
     private func detailLine(_ host: ComputerHost) -> String {
+        if !isOnline(host), let lastSeen = host.lastSeenAt {
+            if let info = host.info {
+                return "\(info.platform) · 上次在线 \(lastSeen)"
+            }
+            return "上次在线 \(lastSeen)"
+        }
         guard let info = host.info else { return host.fingerprint ?? "" }
         return "\(info.platform) · \(info.osVersion) · Runner \(info.runnerVersion)"
     }
@@ -260,18 +260,8 @@ struct SessionRow: View {
     let entry: SessionEntry
     var isCurrent = false
 
-    /// Idle but finished while unwatched.
-    private var isUnreadIdle: Bool {
-        entry.status == "idle" && entry.unread
-    }
-
     var body: some View {
         HStack(spacing: 10) {
-            StatusDot(color: statusColor,
-                      blinking: entry.status == "starting")
-                // Fresh dot per session/status so a reused row
-                // never inherits another row's blink animation.
-                .id("\(entry.sessionId)-\(entry.status)")
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.title)
                     .font(.body.weight(
@@ -286,23 +276,20 @@ struct SessionRow: View {
                 }
             }
             Spacer()
-            Text(statusText)
-                .font(.caption.weight(
-                    entry.status == "needsYou" || isUnreadIdle
-                        ? .bold : .regular))
-                .foregroundColor(
-                    entry.status == "needsYou" || isUnreadIdle
-                        ? .orange
-                        : entry.status == "error" ? .red : .secondary)
+            StatusCapsule(text: statusText, color: statusColor,
+                          blinking: entry.status == "starting")
+                // Fresh capsule per session/status so a reused row
+                // never inherits another row's blink animation.
+                .id("\(entry.sessionId)-\(entry.status)")
         }
         .padding(.vertical, 2)
         .opacity(entry.isStopped ? 0.5 : 1)
         .listRowBackground(isCurrent ? Color.accentColor.opacity(0.15) : nil)
     }
 
-    /// One status dot per row (user-finalized): error red,
-    /// needsYou / unread orange, working green, starting green
-    /// blinking, idle gray, stopped light gray, unknown gray.
+    /// Status colors (user-finalized): error red, needsYou /
+    /// unread orange, working green, starting green blinking,
+    /// idle gray, stopped light gray, unknown gray.
     private var statusColor: Color {
         switch entry.status {
         case "error": return .red
@@ -327,19 +314,24 @@ struct SessionRow: View {
     }
 }
 
-/// Status dot; `blinking` (starting) breathes via opacity.
-/// Callers key it by session+status so List reuse can't carry
-/// the animation onto another row.
-private struct StatusDot: View {
+/// Status capsule: the status text on a tinted pill, replacing
+/// the old left dot + right text pair. `blinking` (starting)
+/// breathes via opacity. Callers key it by session+status so
+/// List reuse can't carry the animation onto another row.
+private struct StatusCapsule: View {
+    let text: String
     let color: Color
     let blinking: Bool
     @State private var dim = false
 
     var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 9, height: 9)
-            .opacity(dim ? 0.25 : 1)
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundColor(color)
+            .padding(.horizontal, 8).padding(.vertical, 2)
+            .background(color.opacity(0.15))
+            .clipShape(Capsule())
+            .opacity(dim ? 0.35 : 1)
             .onAppear {
                 guard blinking else { return }
                 withAnimation(.easeInOut(duration: 0.6)

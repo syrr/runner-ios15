@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Home screen: the node/session accordion. Tapping a session
 /// pushes the terminal (no back button there; ☰ drawer + ✕ close).
@@ -6,24 +7,42 @@ struct HomeView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var model = AccordionModel()
 
+    private var selfDeviceName: String {
+        model.hosts.first(where: \.isSelfHost)?.name
+            ?? UIDevice.current.name
+    }
+
     var body: some View {
         NavigationView {
             AccordionView(model: model) { host, sessionId in
                 model.openSession(host: host, sessionId: sessionId)
             }
-            .navigationTitle("远程节点")
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // 远程节点 | stretch | @username, this device, ⚙.
+                // The self host lives here, not in the node list.
                 ToolbarItem(placement: .navigationBarLeading) {
-                    if let account = appState.enrollment?.account {
-                        Text("@\(account.username)")
-                            .foregroundColor(.secondary)
-                    }
+                    Text("远程节点").font(.headline)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink {
-                        SettingsView()
-                    } label: {
-                        Image(systemName: "gearshape")
+                    HStack(spacing: 7) {
+                        if let account = appState.enrollment?.account {
+                            Text("@\(account.username)")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                        Text(selfDeviceName)
+                            .font(.caption2)
+                            .foregroundColor(.accentColor)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.13))
+                            .cornerRadius(4)
+                        NavigationLink {
+                            SettingsView()
+                        } label: {
+                            Image(systemName: "gearshape")
+                        }
                     }
                 }
             }

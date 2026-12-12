@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: xcode-27
@@ -45,3 +48,20 @@ jobs:
         with:
           name: Runner15-ipa
           path: Runner15.ipa
+
+      # Publish (or refresh) the version's Release so the app's
+      # in-settings update check can find the IPA at a public URL
+      # and hand it to TrollStore.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep 'MARKETING_VERSION' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "Version: $VERSION"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" Runner15.ipa --clobber
+          else
+            gh release create "v$VERSION" Runner15.ipa \
+              --title "Runner15 v$VERSION" \
+              --notes "Unsigned IPA for TrollStore. Update in-app via Settings → 检查更新."
+          fi
