@@ -10,7 +10,6 @@ struct TerminalScreenView: View {
     @ObservedObject var model: AccordionModel
     @AppStorage("terminalFontSize") private var fontSize = 13.0
     @State private var drawerOpen = false
-    @State private var keyboardVisible = false
 
     private var connection: HostConnection? { model.terminalConnection }
     private var sessionId: String? { model.terminalSessionId }
@@ -59,21 +58,6 @@ struct TerminalScreenView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
-        // Title bar and keyboard never show together: while typing,
-        // the bar's height goes to the terminal.
-        .navigationBarHidden(keyboardVisible)
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillShowNotification)) { _ in
-            withAnimation(.easeInOut(duration: 0.2)) {
-                keyboardVisible = true
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.easeInOut(duration: 0.2)) {
-                keyboardVisible = false
-            }
-        }
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button {
@@ -382,10 +366,10 @@ private struct TerminalRepresentable: UIViewRepresentable {
         // MARK: Gestures: pinch (font), pans (scroll)
 
         private func installGestures(on terminal: TerminalView) {
-            // Keep the scroll view's own pan single-finger so the
-            // two-finger pan below is not stolen. That pan is the
-            // single-finger scrollback scroll in the normal buffer.
-            terminal.panGestureRecognizer.maximumNumberOfTouches = 1
+            // Our single-finger pan owns scrolling (scrollback
+            // locally, wheel events in full-screen TUIs); the
+            // scroll view's own pan only competes with it.
+            terminal.panGestureRecognizer.isEnabled = false
             let pinch = UIPinchGestureRecognizer(
                 target: self, action: #selector(handlePinch(_:)))
             pinch.delegate = self
@@ -398,18 +382,12 @@ private struct TerminalRepresentable: UIViewRepresentable {
             pan.delegate = self
             terminal.addGestureRecognizer(pan)
             twoFingerPanGesture = pan
-            // Alternate screen has no scrollback and the scroll
-            // view has nothing to scroll, so single-finger drag
-            // there becomes wheel/arrow scrolling. The scroll
-            // pan waits for this to fail; outside the alternate
-            // screen it fails immediately in shouldBegin.
-            let altPan = UIPanGestureRecognizer(
-                target: self, action: #selector(handleAltScreenPan(_:)))
-            altPan.maximumNumberOfTouches = 1
-            altPan.delegate = self
-            terminal.addGestureRecognizer(altPan)
-            altScreenPanGesture = altPan
-            terminal.panGestureRecognizer.require(toFail: altPan)
+            let singlePan = UIPanGestureRecognizer(
+                target: self, action: #selector(handleSingleFingerPan(_:)))
+            singlePan.maximumNumberOfTouches = 1
+            singlePan.delegate = self
+            terminal.addGestureRecognizer(singlePan)
+            altScreenPanGesture = singlePan
             // Long-press selection must not raise/hide the keyboard.
             // Ours fires before SwiftTerm's 0.7s long-press; if the
             // keyboard is hidden, suppress it for the menu/selection.
@@ -462,16 +440,21 @@ private struct TerminalRepresentable: UIViewRepresentable {
             guard gestureRecognizer === altScreenPanGesture,
                   let terminal = gestureRecognizer.view as? TerminalView
             else { return true }
-            // Selection drag-extend wins over scroll paging. The
-            // no-scrollback clause covers full-screen TUIs whose
-            // alternate-screen switch predates the snapshot replay,
-            // so the emulator never saw it: there is nothing for
-            // the scroll view to scroll either way.
-            let noScrollback = terminal.contentSize.height
-                <= terminal.bounds.height + 1
-            return (terminal.getTerminal().isCurrentBufferAlternate
-                    || noScrollback)
-                && !terminal.selection.active
+            // Selection drag-extend wins over scrolling. Otherwise
+            // disable SwiftTerm's own pan recognizers (mouse pan
+            // installed when the TUI enables mouse mode, selection
+            // pan left over from an earlier selection): with
+            // exclusive recognition they race ours and can win,
+            // silently eating the drag.
+            let selectionActive = terminal.selection.active
+            for recognizer in terminal.gestureRecognizers ?? []
+            where recognizer is UIPanGestureRecognizer
+                && recognizer !== altScreenPanGesture
+                && recognizer !== twoFingerPanGesture
+                && recognizer !== terminal.panGestureRecognizer {
+                recognizer.isEnabled = selectionActive
+            }
+            return !selectionActive
         }
 
         func gestureRecognizer(
@@ -523,7 +506,31 @@ private struct TerminalRepresentable: UIViewRepresentable {
             return points - CGFloat(lines) * lineHeight
         }
 
-        @objc private func handleAltScreenPan(
+        /// Route dragged lines: full-screen TUI (alternate buffer,
+        /// or no scrollback after snapshot replay) gets wheel
+        /// events; otherwise scroll the local scrollback. Positive
+        /// lines = fingers down = reveal older content.
+        private func applyDragLines(_ lines: Int,
+                                    terminal: TerminalView) {
+            guard lines != 0 else { return }
+            let fullScreen = terminal.getTerminal()
+                .isCurrentBufferAlternate
+                || terminal.contentSize.height
+                    <= terminal.bounds.height + 1
+            if fullScreen {
+                _ = sendScrollLines(
+                    points: CGFloat(lines)
+                        * max(terminal.font.lineHeight, 1),
+                    lineHeight: max(terminal.font.lineHeight, 1),
+                    terminal: terminal)
+            } else if lines > 0 {
+                terminal.scrollUp(lines: lines)
+            } else {
+                terminal.scrollDown(lines: -lines)
+            }
+        }
+
+        @objc private func handleSingleFingerPan(
             _ gesture: UIPanGestureRecognizer
         ) {
             guard let terminal = gesture.view as? TerminalView else { return }
@@ -543,11 +550,26 @@ private struct TerminalRepresentable: UIViewRepresentable {
                     altPanHorizontal = true
                 }
                 guard !altPanHorizontal else { return }
-                arrowRemainder = sendScrollLines(
-                    points: arrowRemainder + translation.y,
-                    lineHeight: max(terminal.font.lineHeight, 1),
-                    terminal: terminal)
-            case .ended, .cancelled, .failed:
+                let lineHeight = max(terminal.font.lineHeight, 1)
+                arrowRemainder += translation.y
+                let lines = Int(arrowRemainder / lineHeight)
+                if lines != 0 {
+                    arrowRemainder -= CGFloat(lines) * lineHeight
+                    applyDragLines(lines, terminal: terminal)
+                }
+            case .ended:
+                // Fling: carry a slice of the release velocity.
+                if !altPanHorizontal {
+                    let lineHeight = max(terminal.font.lineHeight, 1)
+                    let velocity = gesture.velocity(in: terminal).y
+                    let fling = Int(velocity / lineHeight * 0.15)
+                    applyDragLines(max(-30, min(30, fling)),
+                                   terminal: terminal)
+                }
+                arrowRemainder = 0
+                altPanTravel = .zero
+                altPanHorizontal = false
+            case .cancelled, .failed:
                 arrowRemainder = 0
                 altPanTravel = .zero
                 altPanHorizontal = false
