@@ -321,7 +321,7 @@ final class HostConnection: ObservableObject {
             "type": "hello",
             "versions": [1],
             "client": "ios",
-            "build": "Runner15-0.5.3",
+            "build": "Runner15-0.5.4",
         ])
         try await drainOutgoing()
 
@@ -560,6 +560,9 @@ final class HostConnection: ObservableObject {
         switch message {
         case .result(let id, let result):
             pending[id]?.resume(returning: result)
+            pending[id] = nil
+        case .pong(let id):
+            pending[id]?.resume(returning: nil)
             pending[id] = nil
         case .error(let id, let code, let text):
             if let id, let continuation = pending[id] {

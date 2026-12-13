@@ -188,6 +188,8 @@ public enum CompanionPush {
 public enum CompanionMessage {
     case result(id: Int, result: Data?) // raw JSON of the result value
     case error(id: Int?, code: String, message: String)
+    /// Ping reply is its own message type, not a result.
+    case pong(id: Int)
     case push(CompanionPush)
 
     public static func decode(_ data: Data) -> CompanionMessage? {
@@ -204,6 +206,8 @@ public enum CompanionMessage {
                 raw = try? JSONSerialization.data(withJSONObject: result)
             }
             return .result(id: id, result: raw)
+        case "pong":
+            return .pong(id: dict["id"] as? Int ?? -1)
         case "error":
             return .error(
                 id: dict["id"] as? Int,

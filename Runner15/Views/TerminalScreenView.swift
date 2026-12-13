@@ -141,52 +141,58 @@ private struct TerminalPage: View {
         _fontSize = fontSize
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            if let problem = controller.connectionProblem {
-                banner(problem, color: .red)
-            } else if let attachError = controller.attachError,
-                      !controller.isStopped {
-                HStack {
-                    Text(attachError).font(.caption)
-                    Spacer()
-                    Button("重试") { controller.retryAttach() }
-                        .font(.caption)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.red.opacity(0.2))
-            } else if controller.controllerKind != "you" {
-                HStack {
-                    Text(controllerText)
-                        .font(.caption)
-                    Spacer()
-                    Button("接管尺寸") { controller.takeControl() }
-                        .font(.caption)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.yellow.opacity(0.2))
+    /// Status banners float translucent over the TUI instead of
+    /// taking layout height, so reconnects don't resize/jitter
+    /// the terminal grid.
+    @ViewBuilder
+    private var bannerOverlay: some View {
+        if let problem = controller.connectionProblem {
+            banner(problem, color: .red)
+        } else if let attachError = controller.attachError,
+                  !controller.isStopped {
+            HStack {
+                Text(attachError).font(.caption)
+                Spacer()
+                Button("重试") { controller.retryAttach() }
+                    .font(.caption)
             }
-            ZStack {
-                TerminalRepresentable(controller: controller, fontSize: fontSize,
-                                     onFontSizeChange: { fontSize = $0 })
-                    .ignoresSafeArea(.container, edges: .bottom)
-                if controller.isStopped {
-                    stoppedCard
-                } else if controller.loadingSnapshot {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text("加载中…")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(16)
-                    .background(Color(.systemBackground).opacity(0.85))
-                    .cornerRadius(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.red.opacity(0.35))
+        } else if controller.controllerKind != "you" {
+            HStack {
+                Text(controllerText)
+                    .font(.caption)
+                Spacer()
+                Button("接管尺寸") { controller.takeControl() }
+                    .font(.caption)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.yellow.opacity(0.35))
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            TerminalRepresentable(controller: controller, fontSize: fontSize,
+                                 onFontSizeChange: { fontSize = $0 })
+                .ignoresSafeArea(.container, edges: .bottom)
+            if controller.isStopped {
+                stoppedCard
+            } else if controller.loadingSnapshot {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("加载中…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
+                .padding(16)
+                .background(Color(.systemBackground).opacity(0.85))
+                .cornerRadius(12)
             }
         }
+        .overlay(alignment: .top) { bannerOverlay }
         .onAppear { controller.start() }
         .onDisappear { controller.stop() }
     }
@@ -266,7 +272,7 @@ private struct TerminalPage: View {
             .lineLimit(1)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
-            .background(color.opacity(0.2))
+            .background(color.opacity(0.35))
     }
 }
 

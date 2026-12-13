@@ -11,6 +11,14 @@ final class CompanionPushTests: XCTestCase {
         XCTAssertEqual(reason, "paused")
     }
 
+    func testPongDecodes() {
+        let data = Data(#"{"type":"pong","id":42}"#.utf8)
+        guard case .pong(let id) = CompanionMessage.decode(data) else {
+            return XCTFail("expected pong")
+        }
+        XCTAssertEqual(id, 42)
+    }
+
     func testUnknownPushIgnored() {
         let data = Data(#"{"type":"somethingNew"}"#.utf8)
         guard case .push(.unknown(let type)) =
