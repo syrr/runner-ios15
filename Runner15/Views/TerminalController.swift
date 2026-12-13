@@ -294,6 +294,11 @@ final class TerminalController: ObservableObject {
                     } else {
                         enterStopped()
                     }
+                } else if case .timeout? =
+                    error as? HostConnection.CompanionError {
+                    // Nominally connected but no reply: half-open
+                    // channel. Force reconnect; reattach follows.
+                    connection.forceReconnect()
                 } else if connection.state == .connected {
                     // During a reconnect the request fails as
                     // disconnected; reattachAfterReconnect retries.

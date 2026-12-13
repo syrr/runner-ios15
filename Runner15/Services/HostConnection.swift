@@ -209,6 +209,8 @@ final class HostConnection: ObservableObject {
         creditFlushTask = nil
         receiveTask?.cancel()
         receiveTask = nil
+        pingTask?.cancel()
+        pingTask = nil
         teardownSocket()
         records = nil
         for continuation in pending.values {
@@ -319,7 +321,7 @@ final class HostConnection: ObservableObject {
             "type": "hello",
             "versions": [1],
             "client": "ios",
-            "build": "Runner15-0.5.1",
+            "build": "Runner15-0.5.2",
         ])
         try await drainOutgoing()
 
@@ -349,6 +351,7 @@ final class HostConnection: ObservableObject {
         reconnectAttempt = 0
         state = .connected
         startReceiveLoop(socket)
+        startPingLoop()
         // Initial overview; pushes keep it current afterwards.
         if let data = try? await request(["type": "overview"]),
            let overview = try? JSONDecoder().decode(Overview.self, from: data) {
@@ -407,7 +410,10 @@ final class HostConnection: ObservableObject {
     }
 
     /// Sends a request and awaits its result value (raw JSON).
-    func request(_ fields: [String: Any]) async throws -> Data? {
+    /// Times out instead of hanging forever on a half-open
+    /// channel (socket dead, no error delivered).
+    func request(_ fields: [String: Any],
+                 timeout: TimeInterval = 20) async throws -> Data? {
         let id = nextRequestId
         nextRequestId += 1
         var message = fields
@@ -420,6 +426,57 @@ final class HostConnection: ObservableObject {
             } catch {
                 pending[id] = nil
                 continuation.resume(throwing: error)
+                return
+            }
+            Task { [weak self] in
+                try? await Task.sleep(
+                    nanoseconds: UInt64(timeout * 1_000_000_000))
+                guard let self,
+                      let waiting = self.pending.removeValue(forKey: id)
+                else { return }
+                waiting.resume(throwing: CompanionError.timeout)
+            }
+        }
+    }
+
+    /// The channel is presumed half-open (ping/attach timed out
+    /// while nominally connected): tear it down and reconnect
+    /// instead of waiting on a socket that will never error.
+    func forceReconnect() {
+        guard state == .connected, !stoppedByUser, !hostPaused
+        else { return }
+        receiveTask?.cancel()
+        receiveTask = nil
+        pingTask?.cancel()
+        pingTask = nil
+        teardownSocket()
+        records = nil
+        for continuation in pending.values {
+            continuation.resume(throwing: CompanionError.disconnected)
+        }
+        pending = [:]
+        scheduleReconnect()
+    }
+
+    private var pingTask: Task<Void, Never>?
+
+    /// Companion ping every 15s; a missed reply means the
+    /// channel is half-open, so force a reconnect. This is what
+    /// un-sticks a session page sitting on 加载中.
+    private func startPingLoop() {
+        pingTask?.cancel()
+        pingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard let self, !Task.isCancelled,
+                      self.state == .connected else { return }
+                do {
+                    _ = try await self.request(["type": "ping"],
+                                               timeout: 10)
+                } catch {
+                    self.forceReconnect()
+                    return
+                }
             }
         }
     }
