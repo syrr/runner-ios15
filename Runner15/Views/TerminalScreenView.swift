@@ -325,6 +325,10 @@ private struct TerminalRepresentable: UIViewRepresentable {
         private var shortcutBar: ShortcutBar?
         private let emptyInputView = UIView(frame: .zero)
         private var arrowRemainder: CGFloat = 0
+        /// Wheel lines coalesced over 40ms: a drag otherwise
+        /// fires dozens of input requests per second.
+        private var pendingWheelLines = 0
+        private var wheelFlush: DispatchWorkItem?
         private var altPanTravel = CGPoint.zero
         private var altPanHorizontal = false
 
@@ -507,12 +511,28 @@ private struct TerminalRepresentable: UIViewRepresentable {
             let lines = Int(points / lineHeight)
             guard lines != 0 else { return points }
             let capped = max(-10, min(10, lines))
-            let emulator = terminal.getTerminal()
-            // Wheel up = 64, wheel down = 65, at screen center.
-            let button = capped > 0 ? 64 : 65
-            let sequence = "\u{1B}[<\(button);\(emulator.cols / 2 + 1);\(emulator.rows / 2 + 1)M"
-            controller.input(Data(
-                String(repeating: sequence, count: abs(capped)).utf8))
+            pendingWheelLines += capped
+            if wheelFlush == nil {
+                let emulator = terminal.getTerminal()
+                let cols = emulator.cols
+                let rows = emulator.rows
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.wheelFlush = nil
+                    let total = self.pendingWheelLines
+                    self.pendingWheelLines = 0
+                    guard total != 0 else { return }
+                    // Wheel up = 64, wheel down = 65, at center.
+                    let button = total > 0 ? 64 : 65
+                    let sequence = "\u{1B}[<\(button);\(cols / 2 + 1);\(rows / 2 + 1)M"
+                    self.controller.input(Data(String(
+                        repeating: sequence,
+                        count: min(abs(total), 60)).utf8))
+                }
+                wheelFlush = work
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.04, execute: work)
+            }
             return points - CGFloat(lines) * lineHeight
         }
 

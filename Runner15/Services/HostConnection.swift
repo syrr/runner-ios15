@@ -321,7 +321,7 @@ final class HostConnection: ObservableObject {
             "type": "hello",
             "versions": [1],
             "client": "ios",
-            "build": "Runner15-0.5.2",
+            "build": "Runner15-0.5.3",
         ])
         try await drainOutgoing()
 
@@ -495,12 +495,38 @@ final class HostConnection: ObservableObject {
         try records?.queue(message: data)
     }
 
+    /// Serialized: concurrent drains (wheel-input flood during
+    /// scroll, receive-loop credit flush) interleaved at the
+    /// socket.send suspension and overwrote each other's
+    /// Records state, corrupting Noise framing and dropping
+    /// the channel. One drain at a time; late callers just
+    /// flag another pass.
+    private var draining = false
+    private var drainAgain = false
+    private var forceCredit = false
+
     private func drainOutgoing() async throws {
-        guard let socket else { return }
-        while var current = records, let frame = try current.nextFrame() {
-            records = current
-            try await socket.send(.data(frame))
+        if draining {
+            drainAgain = true
+            return
         }
+        draining = true
+        defer { draining = false }
+        repeat {
+            drainAgain = false
+            guard let socket else { return }
+            if forceCredit, var current = records,
+               let frame = try current.flushCreditFrame(force: true) {
+                forceCredit = false
+                records = current
+                try await socket.send(.data(frame))
+            }
+            while var current = records,
+                  let frame = try current.nextFrame() {
+                records = current
+                try await socket.send(.data(frame))
+            }
+        } while drainAgain
     }
 
     /// Grant owed credit back, coalesced: immediately once 64 KiB
@@ -509,13 +535,11 @@ final class HostConnection: ObservableObject {
     /// 64 KiB ≪ the 512 KiB initial credit, so the sender can't
     /// stall waiting for a grant.
     private func flushCredit() async throws {
-        guard var current = records else { return }
-        if let frame = try current.flushCreditFrame() {
-            records = current
+        guard let current = records else { return }
+        if current.pendingCredit >= Records.creditThreshold {
             creditFlushTask?.cancel()
             creditFlushTask = nil
-            guard let socket else { return }
-            try await socket.send(.data(frame))
+            forceCredit = true
             try await drainOutgoing()
         } else if current.pendingCredit > 0, creditFlushTask == nil {
             creditFlushTask = Task { [weak self] in
@@ -528,11 +552,7 @@ final class HostConnection: ObservableObject {
     }
 
     private func forceFlushCredit() async throws {
-        guard let socket, var current = records,
-              let frame = try current.flushCreditFrame(force: true)
-        else { return }
-        records = current
-        try await socket.send(.data(frame))
+        forceCredit = true
         try await drainOutgoing()
     }
 
