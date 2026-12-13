@@ -249,7 +249,11 @@ final class TerminalController: ObservableObject {
         guard !attached, cols > 0, rows > 0 else { return }
         attached = true
         attachError = nil
-        loadingSnapshot = true
+        // Reattach over existing content stays silent (the
+        // reconnect banner already says what's happening); the
+        // loading card is only for a blank terminal.
+        loadingSnapshot = !hasContent
+        scheduleAttachWatchdog(control: control, resume: resume)
         var payload: [String: Any] = [
             "type": "attach",
             "session": sessionId,
@@ -297,6 +301,25 @@ final class TerminalController: ObservableObject {
                     attachError = "附加终端失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    /// A snapshot that never lands (stalled stream) would leave
+    /// the loading card up forever; retry the attach once.
+    private var attachWatchdog: Task<Void, Never>?
+    private var watchdogRetried = false
+
+    private func scheduleAttachWatchdog(control: String, resume: Bool) {
+        attachWatchdog?.cancel()
+        attachWatchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard let self, !Task.isCancelled,
+                  self.loadingSnapshot, self.attached,
+                  self.connection.state == .connected,
+                  !self.watchdogRetried else { return }
+            self.watchdogRetried = true
+            self.attached = false
+            self.attach(control: control, resume: resume)
         }
     }
 
@@ -373,6 +396,7 @@ final class TerminalController: ObservableObject {
             self.replayPending = false
             self.hasContent = true
             self.loadingSnapshot = false
+            self.watchdogRetried = false
             let queued = self.queuedOutput
             self.queuedOutput = []
             for data in queued { self.feedNow(data) }
