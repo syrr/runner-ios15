@@ -55,6 +55,10 @@ swift-sodium 的 Clibsodium（ristretto255）。身份密钥、注册 credential
 
 ## 说明
 
+- **与 hub/主机的通信尽可能少**：请求种类、频率与连接数不超出
+  官方 desktop 客户端的范围；不轮询、不自创保活节奏，新请求
+  先对照 desktop 的调用逻辑再加。
+
 - 本客户端在账号中以一台"电脑"的身份注册（与桌面版客户端相同的方式）；
   服务端只接受 platform 为 macos/windows/linux，因此上报 `linux`，
   hostname / osVersion / runnerVersion 如实上报。
