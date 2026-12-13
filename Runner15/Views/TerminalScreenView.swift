@@ -174,6 +174,16 @@ private struct TerminalPage: View {
                     .ignoresSafeArea(.container, edges: .bottom)
                 if controller.isStopped {
                     stoppedCard
+                } else if controller.loadingSnapshot {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("加载中…")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(16)
+                    .background(Color(.systemBackground).opacity(0.85))
+                    .cornerRadius(12)
                 }
             }
         }

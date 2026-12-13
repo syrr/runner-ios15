@@ -19,6 +19,9 @@ final class HostConnection: ObservableObject {
         case reconnecting(Int)
         case failed(String)
         case closed
+        /// Host paused remote access (closing/paused push):
+        /// no automatic reconnect until revived explicitly.
+        case paused
     }
 
     @Published private(set) var state: State = .idle
@@ -39,6 +42,7 @@ final class HostConnection: ObservableObject {
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt = 0
     private var stoppedByUser = false
+    private var hostPaused = false
     /// Main (foreground) connection only: vibrate when a session
     /// newly needs the person. Follow connections leave this off.
     var hapticsEnabled = false
@@ -89,6 +93,7 @@ final class HostConnection: ObservableObject {
     func connect() async {
         guard state == .idle || isFailedOrClosed else { return }
         stoppedByUser = false
+        hostPaused = false
         reconnectAttempt = 0
         await attemptConnect()
     }
@@ -100,7 +105,7 @@ final class HostConnection: ObservableObject {
     /// needsPin) are left alone — no gratuitous re-handshake.
     func resumeIfDead() {
         switch state {
-        case .idle, .failed, .closed:
+        case .idle, .failed, .closed, .paused:
             Task { await connect() }
         case .reconnecting:
             reconnectTask?.cancel()
@@ -141,7 +146,7 @@ final class HostConnection: ObservableObject {
     /// while this connection object lives; pairing problems
     /// (unknownDevice etc.) do not come through here.
     private func scheduleReconnect() {
-        guard !stoppedByUser else { return }
+        guard !stoppedByUser, !hostPaused else { return }
         reconnectAttempt += 1
         state = .reconnecting(reconnectAttempt)
         let attempt = reconnectAttempt
@@ -215,7 +220,7 @@ final class HostConnection: ObservableObject {
 
     private var isFailedOrClosed: Bool {
         switch state {
-        case .failed, .closed: return true
+        case .failed, .closed, .paused: return true
         default: return false
         }
     }
@@ -314,7 +319,7 @@ final class HostConnection: ObservableObject {
             "type": "hello",
             "versions": [1],
             "client": "ios",
-            "build": "Runner15-0.4.9",
+            "build": "Runner15-0.5.0",
         ])
         try await drainOutgoing()
 
@@ -508,6 +513,13 @@ final class HostConnection: ObservableObject {
                 terminalSinks[session]?.onResized(seq, cols, rows, kind, name)
             case .closed(let session, let reason):
                 terminalSinks[session]?.onClosed(reason)
+            case .closing(let reason):
+                if reason == "paused" {
+                    hostPaused = true
+                    reconnectTask?.cancel()
+                    reconnectTask = nil
+                    state = .paused
+                }
             case .welcome, .unknown:
                 break
             }

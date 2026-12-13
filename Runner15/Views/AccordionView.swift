@@ -140,6 +140,10 @@ struct AccordionView: View {
                 statusRow(message) { Task { await connection.connect() } }
             case .closed:
                 statusRow("已断开") { Task { await connection.connect() } }
+            case .paused:
+                statusRow("主机已暂停远程访问") {
+                    Task { await connection.connect() }
+                }
             }
         } else {
             HStack(spacing: 10) {

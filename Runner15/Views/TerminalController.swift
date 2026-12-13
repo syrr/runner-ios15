@@ -18,6 +18,14 @@ final class TerminalController: ObservableObject {
     /// Session has no live terminal (stopped/error): show the
     /// paused card with a resume button instead of attaching.
     @Published private(set) var isStopped = false
+    /// Attach sent, snapshot/resume not landed yet: show a
+    /// loading indicator instead of a black terminal.
+    @Published private(set) var loadingSnapshot = false
+    /// Last stream seq seen (snapshot/output/resized); sent as
+    /// attach `resume` after a reconnect when the host supports
+    /// terminalResume, so it replays only missed output.
+    private var lastSeq = 0
+    private var hasContent = false
     @Published private(set) var resuming = false
     @Published private(set) var resumeError: String?
     private var sessionStatus: String?
@@ -65,6 +73,9 @@ final class TerminalController: ObservableObject {
                 case .closed:
                     self?.attached = false
                     self?.connectionProblem = "与主机的连接已断开"
+                case .paused:
+                    self?.attached = false
+                    self?.connectionProblem = "主机已暂停远程访问"
                 case .needsPin:
                     self?.attached = false
                     self?.connectionProblem = "需要重新配对"
@@ -118,6 +129,9 @@ final class TerminalController: ObservableObject {
         attached = false
         attachError = nil
         attachFailed = false
+        loadingSnapshot = false
+        lastSeq = 0
+        hasContent = false
     }
 
     /// Resume a stopped session, then wait for the status push
@@ -170,15 +184,18 @@ final class TerminalController: ObservableObject {
 
     func start() {
         connection.registerTerminal(session: sessionId, sink: .init(
-            onSnapshot: { [weak self] _, cols, rows, data, more, preceding, unfinished in
+            onSnapshot: { [weak self] seq, cols, rows, data, more, preceding, unfinished in
+                self?.lastSeq = max(self?.lastSeq ?? 0, seq)
                 self?.handleSnapshot(cols: cols, rows: rows, data: data,
                                      more: more, preceding: preceding,
                                      unfinished: unfinished)
             },
-            onOutput: { [weak self] _, data in
+            onOutput: { [weak self] seq, data in
+                self?.lastSeq = max(self?.lastSeq ?? 0, seq)
                 self?.feed(data)
             },
-            onResized: { [weak self] _, cols, rows, kind, name in
+            onResized: { [weak self] seq, cols, rows, kind, name in
+                self?.lastSeq = max(self?.lastSeq ?? 0, seq)
                 self?.handleResized(cols: cols, rows: rows, kind: kind, name: name)
             },
             onClosed: { [weak self] reason in
@@ -228,21 +245,39 @@ final class TerminalController: ObservableObject {
         }
     }
 
-    private func attach(control: String) {
+    private func attach(control: String, resume: Bool = false) {
         guard !attached, cols > 0, rows > 0 else { return }
         attached = true
         attachError = nil
+        loadingSnapshot = true
+        var payload: [String: Any] = [
+            "type": "attach",
+            "session": sessionId,
+            "cols": max(cols, 20),
+            "rows": max(rows, 8),
+            "control": control,
+            "history": 1000,
+        ]
+        // Resume only with content on screen to continue from;
+        // the host falls back to a full snapshot when its linger
+        // buffer no longer covers our seq.
+        if resume, hasContent, lastSeq > 0,
+           connection.features.contains("terminalResume") {
+            payload["resume"] = lastSeq
+        }
         Task {
             do {
-                _ = try await connection.request([
-                    "type": "attach",
-                    "session": sessionId,
-                    "cols": max(cols, 20),
-                    "rows": max(rows, 8),
-                    "control": control,
-                    "history": 1000,
-                ])
+                let result = try await connection.request(payload)
+                if let result,
+                   let object = try? JSONSerialization
+                       .jsonObject(with: result) as? [String: Any],
+                   object["resumed"] as? Bool == true {
+                    // Missed output replays onto the existing
+                    // view; no snapshot is coming.
+                    loadingSnapshot = false
+                }
             } catch {
+                loadingSnapshot = false
                 attached = false
                 if case .host(let code, _)? =
                     error as? HostConnection.CompanionError,
@@ -271,7 +306,8 @@ final class TerminalController: ObservableObject {
     private func reattachAfterReconnect() {
         attachFailed = false
         guard wantsAttach, !attached, !isStopped else { return }
-        attach(control: controllerKind == "you" ? "take" : "ifFree")
+        attach(control: controllerKind == "you" ? "take" : "ifFree",
+               resume: true)
     }
 
     func takeControl() {
@@ -335,6 +371,8 @@ final class TerminalController: ObservableObject {
                 self.feedNow(Data(suffix))
             }
             self.replayPending = false
+            self.hasContent = true
+            self.loadingSnapshot = false
             let queued = self.queuedOutput
             self.queuedOutput = []
             for data in queued { self.feedNow(data) }

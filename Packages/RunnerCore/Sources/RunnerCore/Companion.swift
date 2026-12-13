@@ -179,6 +179,9 @@ public enum CompanionPush {
     case output(session: String, seq: Int, data: Data)
     case resized(session: String, seq: Int, cols: Int, rows: Int, controllerKind: String, controllerName: String?)
     case closed(session: String, reason: String)
+    /// Host is closing the channel (reason "paused" = remote
+    /// access paused on the host, "unknown" otherwise).
+    case closing(reason: String)
     case unknown(type: String)
 }
 
@@ -249,6 +252,9 @@ public enum CompanionMessage {
         case "closed":
             return .push(.closed(
                 session: dict["session"] as? String ?? "",
+                reason: dict["reason"] as? String ?? "unknown"))
+        case "closing":
+            return .push(.closing(
                 reason: dict["reason"] as? String ?? "unknown"))
         default:
             return .push(.unknown(type: type))
