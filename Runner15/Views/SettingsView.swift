@@ -101,6 +101,16 @@ struct SettingsView: View {
                 Button("通过 TrollStore 安装") {
                     installViaTrollStore(ipaURL)
                 }
+                // GitHub release downloads are slow/blocked on
+                // some networks; ghfast.top mirrors the asset.
+                // (The update check itself still uses the
+                // GitHub API directly — the mirror rejects it.)
+                Button("通过 TrollStore 安装（镜像加速）") {
+                    if let mirror = URL(string:
+                        "https://ghfast.top/" + ipaURL.absoluteString) {
+                        installViaTrollStore(mirror)
+                    }
+                }
                 Button("下载 IPA") {
                     UIApplication.shared.open(ipaURL)
                 }
