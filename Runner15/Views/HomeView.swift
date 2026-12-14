@@ -46,13 +46,18 @@ struct HomeView: View {
                     }
                 }
             }
-            .background(
-                NavigationLink(isActive: $model.showTerminal) {
+            // Terminal is a plain overlay, not a navigation push:
+            // push/pop animations (list slide-in, keyboard
+            // accessory sweep) never looked right here.
+            .overlay {
+                if model.showTerminal {
                     TerminalScreenView(model: model)
-                } label: {
-                    EmptyView()
+                        .transition(.opacity)
+                        .zIndex(1)
                 }
-                .hidden())
+            }
+            .animation(.easeInOut(duration: 0.15),
+                       value: model.showTerminal)
             .refreshable { await model.load(force: true) }
             .task {
                 model.attach(appState: appState)

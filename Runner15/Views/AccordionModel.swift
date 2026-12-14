@@ -151,19 +151,9 @@ final class AccordionModel: ObservableObject {
     /// channel stays claimed as the expanded node's main
     /// connection so its session list remains live.
     func closeTerminal() {
-        // No pop animation: the home list sliding in from the
-        // left reads as an abrupt rightward shift.
-        // performWithoutAnimation doesn't reach SwiftUI's
-        // NavigationLink pop; disabling UIKit animations for
-        // the state flip does.
-        UIView.setAnimationsEnabled(false)
+        // Terminal is an overlay with a short fade; no
+        // navigation pop animation to suppress.
         showTerminal = false
-        // Restore only after the pop would have finished:
-        // restoring at 0.05s let the slide (and the keyboard
-        // accessory dismissal) animate anyway, intermittently.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            UIView.setAnimationsEnabled(true)
-        }
         syncClaims()
         updateAttention()
     }

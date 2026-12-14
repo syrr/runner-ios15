@@ -21,85 +21,94 @@ struct TerminalScreenView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            if let connection, let sessionId {
-                TerminalPage(sessionId: sessionId, connection: connection,
-                             fontSize: $fontSize)
-                    .id("\(connection.host.id)/\(sessionId)")
-            } else {
-                Color.black.ignoresSafeArea()
-            }
+        VStack(spacing: 0) {
+            titleBar
+            ZStack(alignment: .leading) {
+                if let connection, let sessionId {
+                    TerminalPage(sessionId: sessionId,
+                                 connection: connection,
+                                 fontSize: $fontSize)
+                        .id("\(connection.host.id)/\(sessionId)")
+                } else {
+                    Color.black
+                }
 
-            // Left-edge swipe target to pull the drawer out. Narrow
-            // so terminal scrolling/selection elsewhere is untouched.
-            Color.clear
-                .frame(width: 20)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 15)
-                        .onEnded { value in
-                            if value.translation.width > 45,
-                               abs(value.translation.width)
-                                   > abs(value.translation.height) * 1.5 {
-                                withAnimation(.easeOut(duration: 0.25)) {
-                                    drawerOpen = true
+                // Left-edge swipe target to pull the drawer out.
+                // Narrow so terminal scrolling/selection elsewhere
+                // is untouched.
+                Color.clear
+                    .frame(width: 20)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 15)
+                            .onEnded { value in
+                                if value.translation.width > 45,
+                                   abs(value.translation.width)
+                                       > abs(value.translation.height) * 1.5 {
+                                    withAnimation(.easeOut(duration: 0.25)) {
+                                        drawerOpen = true
+                                    }
                                 }
-                            }
-                        })
+                            })
 
-            // Drawer stays in the hierarchy and slides via offset:
-            // conditional insertion/removal made SwiftUI animate
-            // the title bar's re-centering as a second slide.
-            Color.black.opacity(drawerOpen ? 0.45 : 0)
-                .ignoresSafeArea()
-                .allowsHitTesting(drawerOpen)
-                .onTapGesture { closeDrawer() }
-            drawer
-                .offset(x: drawerOpen
-                        ? 0 : -(UIScreen.main.bounds.width * 0.78 + 24))
-                .allowsHitTesting(drawerOpen)
-        }
-        .navigationBarBackButtonHidden(true)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Button {
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        drawerOpen.toggle()
-                    }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                }
-            }
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(currentTitle)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let host = model.terminalHost {
-                        Text(host.name)
-                            .font(.system(size: 10))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .transaction { $0.animation = nil }
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    model.closeTerminal()
-                } label: {
-                    Image(systemName: "xmark")
-                        .foregroundColor(.red)
-                }
+                // Drawer stays in the hierarchy and slides via
+                // offset; scrim fades.
+                Color.black.opacity(drawerOpen ? 0.45 : 0)
+                    .allowsHitTesting(drawerOpen)
+                    .onTapGesture { closeDrawer() }
+                drawer
+                    .offset(x: drawerOpen
+                            ? 0 : -(UIScreen.main.bounds.width * 0.78 + 24))
+                    .allowsHitTesting(drawerOpen)
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
+        .background(Color(UIColor.systemBackground))
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+
+    /// Own title bar (the terminal is an overlay, not a pushed
+    /// page, so there is no navigation bar): drawer toggle,
+    /// session title + host, close.
+    private var titleBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    drawerOpen.toggle()
+                }
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 17))
+            }
+            VStack(spacing: 0) {
+                Text(currentTitle)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let host = model.terminalHost {
+                    Text(host.name)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            Button {
+                model.closeTerminal()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.red)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 48)
+        .background(Color(UIColor.systemBackground))
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
     }
 
     private func closeDrawer() {
