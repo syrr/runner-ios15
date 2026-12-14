@@ -19,6 +19,9 @@ struct HomeView: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            // Terminal overlay has its own title bar; hide the
+            // home navigation bar while it is up.
+            .navigationBarHidden(model.showTerminal)
             .toolbar {
                 // 远程节点 | stretch | @username, this device, ⚙.
                 // The self host lives here, not in the node list.
