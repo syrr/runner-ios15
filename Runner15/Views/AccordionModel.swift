@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import UIKit
 
 /// Shared state for the node/session accordion, used identically by
 /// the home screen and the terminal drawer: host directory, which
@@ -150,7 +151,11 @@ final class AccordionModel: ObservableObject {
     /// channel stays claimed as the expanded node's main
     /// connection so its session list remains live.
     func closeTerminal() {
-        showTerminal = false
+        // No pop animation: the home list sliding in from the
+        // left reads as an abrupt rightward shift.
+        UIView.performWithoutAnimation {
+            showTerminal = false
+        }
         syncClaims()
         updateAttention()
     }
