@@ -48,14 +48,17 @@ struct TerminalScreenView: View {
                             }
                         })
 
-            if drawerOpen {
-                Color.black.opacity(0.45)
-                    .ignoresSafeArea()
-                    .onTapGesture { closeDrawer() }
-                    .transition(.opacity)
-                drawer
-                    .transition(.move(edge: .leading))
-            }
+            // Drawer stays in the hierarchy and slides via offset:
+            // conditional insertion/removal made SwiftUI animate
+            // the title bar's re-centering as a second slide.
+            Color.black.opacity(drawerOpen ? 0.45 : 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(drawerOpen)
+                .onTapGesture { closeDrawer() }
+            drawer
+                .offset(x: drawerOpen
+                        ? 0 : -(UIScreen.main.bounds.width * 0.78 + 24))
+                .allowsHitTesting(drawerOpen)
         }
         .navigationBarBackButtonHidden(true)
         .toolbar {
@@ -83,6 +86,7 @@ struct TerminalScreenView: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .transaction { $0.animation = nil }
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
