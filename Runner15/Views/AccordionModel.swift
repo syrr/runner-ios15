@@ -153,8 +153,13 @@ final class AccordionModel: ObservableObject {
     func closeTerminal() {
         // No pop animation: the home list sliding in from the
         // left reads as an abrupt rightward shift.
-        UIView.performWithoutAnimation {
-            showTerminal = false
+        // performWithoutAnimation doesn't reach SwiftUI's
+        // NavigationLink pop; disabling UIKit animations for
+        // the state flip does.
+        UIView.setAnimationsEnabled(false)
+        showTerminal = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            UIView.setAnimationsEnabled(true)
         }
         syncClaims()
         updateAttention()
