@@ -321,7 +321,7 @@ final class HostConnection: ObservableObject {
             "type": "hello",
             "versions": [1],
             "client": "ios",
-            "build": "Runner15-0.5.7",
+            "build": "Runner15-0.5.8",
         ])
         try await drainOutgoing()
 

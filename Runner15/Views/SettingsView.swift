@@ -94,9 +94,12 @@ struct SettingsView: View {
                 Text("已是最新版本").foregroundColor(.secondary)
                 Spacer()
                 Button("重新检查") { checkForUpdate() }
+                    .buttonStyle(.borderless)
             }
         case .available(let version, let ipaURL):
-            VStack(alignment: .leading, spacing: 8) {
+            // Separate list rows per button: several buttons in
+            // one cell highlight together when tapped.
+            Group {
                 Text("发现新版本 \(version)")
                 Button("通过 TrollStore 安装") {
                     installViaTrollStore(ipaURL)
@@ -121,6 +124,7 @@ struct SettingsView: View {
                 Text(message).foregroundColor(.red)
                 Spacer()
                 Button("重试") { checkForUpdate() }
+                    .buttonStyle(.borderless)
             }
         }
     }
