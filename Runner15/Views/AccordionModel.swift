@@ -158,7 +158,10 @@ final class AccordionModel: ObservableObject {
         // the state flip does.
         UIView.setAnimationsEnabled(false)
         showTerminal = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+        // Restore only after the pop would have finished:
+        // restoring at 0.05s let the slide (and the keyboard
+        // accessory dismissal) animate anyway, intermittently.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             UIView.setAnimationsEnabled(true)
         }
         syncClaims()
