@@ -107,6 +107,10 @@ struct SettingsView: View {
                 Text("\(Int(progress * 100))%")
                     .foregroundColor(.secondary)
             }
+            if !modelStore.statusText.isEmpty {
+                Text(modelStore.statusText)
+                    .font(.caption).foregroundColor(.secondary)
+            }
         case .ready:
             HStack {
                 Text("SenseVoice 模型")

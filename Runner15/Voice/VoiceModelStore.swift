@@ -2,8 +2,12 @@ import CryptoKit
 import Foundation
 
 /// SenseVoice int8 model files, downloaded on first use (not
-/// bundled: ~239 MB). Source is the sherpa-onnx packaging of
-/// SenseVoiceSmall on Hugging Face; sizes and SHA-256 pinned.
+/// bundled: ~239 MB). Sizes and SHA-256 pinned. Sources are
+/// tried in order with automatic fallback (boss's network times
+/// out on Hugging Face direct): ghfast.top mirror of our GitHub
+/// Release asset, GitHub direct, hf-mirror.com, Hugging Face.
+/// Downloads resume from a .part file via HTTP Range, so a
+/// failed source or retry continues where it left off.
 @MainActor
 final class VoiceModelStore: ObservableObject {
     static let shared = VoiceModelStore()
@@ -16,6 +20,8 @@ final class VoiceModelStore: ObservableObject {
     }
 
     @Published private(set) var state: State = .missing
+    /// Human-readable download detail (source / retry), for UI.
+    @Published private(set) var statusText: String = ""
 
     private struct ModelFile {
         let name: String
@@ -29,8 +35,25 @@ final class VoiceModelStore: ObservableObject {
         ModelFile(name: "tokens.txt", bytes: 315_894,
                   sha256: "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
     ]
-    private static let baseURL =
-        "https://huggingface.co/nocmt/SenseVoiceSmall-INT8-ONNX/resolve/main/"
+    private struct Source {
+        let label: String
+        let base: String
+    }
+    private static let sources = [
+        Source(label: "ghfast 镜像",
+               base: "https://ghfast.top/https://github.com/syrr/"
+                   + "runner-ios15/releases/download/"
+                   + "voice-model-sensevoice-int8/"),
+        Source(label: "GitHub",
+               base: "https://github.com/syrr/runner-ios15/releases/"
+                   + "download/voice-model-sensevoice-int8/"),
+        Source(label: "hf-mirror",
+               base: "https://hf-mirror.com/nocmt/"
+                   + "SenseVoiceSmall-INT8-ONNX/resolve/main/"),
+        Source(label: "Hugging Face",
+               base: "https://huggingface.co/nocmt/"
+                   + "SenseVoiceSmall-INT8-ONNX/resolve/main/"),
+    ]
 
     static var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
 
@@ -78,8 +101,14 @@ final class VoiceModelStore: ObservableObject {
                     done += file.bytes
                 }
                 state = .ready
+            } catch is CancellationError {
+                state = .missing
+                statusText = ""
             } catch {
-                state = .failed("下载失败：\(error.localizedDescription)")
+                state = .failed(
+                    "下载失败：\(error.localizedDescription)"
+                    + "。已下载部分保留，点重新下载可断点续传。")
+                statusText = ""
             }
             downloadTask = nil
         }
@@ -96,60 +125,94 @@ final class VoiceModelStore: ObservableObject {
     private func downloadFile(_ file: ModelFile,
                               alreadyDone: Int64) async throws {
         let dest = directory.appendingPathComponent(file.name)
-        if let size = try? FileManager.default
-            .attributesOfItem(atPath: dest.path)[.size] as? Int64,
-           size == file.bytes,
+        if fileSize(dest) == file.bytes,
            try sha256(of: dest) == file.sha256 {
-            state = .downloading(
-                progress: Double(alreadyDone + file.bytes)
-                    / Double(Self.totalBytes))
+            reportProgress(alreadyDone + file.bytes)
             return
         }
-        guard let url = URL(string: Self.baseURL + file.name) else {
-            throw URLError(.badURL)
+        let part = directory.appendingPathComponent(file.name + ".part")
+        if let size = fileSize(part), size > file.bytes {
+            try? FileManager.default.removeItem(at: part)
         }
-        let (tempURL, response) = try await downloadWithProgress(
-            url: url, expected: file.bytes, alreadyDone: alreadyDone)
-        if let http = response as? HTTPURLResponse,
-           !(200..<300).contains(http.statusCode) {
-            throw URLError(.badServerResponse)
+        var lastError: Error = URLError(.unknown)
+        // Two rounds over all sources, backoff between attempts;
+        // the .part file makes every retry a resume.
+        for round in 0..<2 {
+            for source in Self.sources {
+                if Task.isCancelled { throw CancellationError() }
+                guard let url = URL(string: source.base + file.name)
+                else { continue }
+                statusText = "正在从\(source.label)下载"
+                    + (round > 0 ? "（重试）" : "") + "…"
+                do {
+                    try await downloadResuming(
+                        url: url, part: part, file: file,
+                        alreadyDone: alreadyDone)
+                    guard fileSize(part) == file.bytes,
+                          try sha256(of: part) == file.sha256 else {
+                        // Corrupt: discard and try next source.
+                        try? FileManager.default.removeItem(at: part)
+                        throw URLError(.cannotDecodeContentData)
+                    }
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: part, to: dest)
+                    reportProgress(alreadyDone + file.bytes)
+                    return
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    lastError = error
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(round + 1) * 2_000_000_000)
+                }
+            }
         }
-        let size = (try? FileManager.default
-            .attributesOfItem(atPath: tempURL.path)[.size] as? Int64) ?? nil
-        guard size == file.bytes, try sha256(of: tempURL) == file.sha256
-        else {
-            try? FileManager.default.removeItem(at: tempURL)
-            throw URLError(.cannotDecodeContentData)
-        }
-        try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.moveItem(at: tempURL, to: dest)
+        throw lastError
     }
 
-    private func downloadWithProgress(
-        url: URL, expected: Int64, alreadyDone: Int64
-    ) async throws -> (URL, URLResponse) {
-        // Delegate-based download: the async URLSession API does
-        // not report progress, and the temp file must be moved
-        // inside didFinishDownloadingTo before it is deleted.
+    private func fileSize(_ url: URL) -> Int64? {
+        (try? FileManager.default
+            .attributesOfItem(atPath: url.path)[.size] as? Int64) ?? nil
+    }
+
+    private func reportProgress(_ done: Int64) {
+        guard case .downloading = state else { return }
+        state = .downloading(
+            progress: min(1, Double(done) / Double(Self.totalBytes)))
+    }
+
+    /// Streams url into part, resuming from its current size via
+    /// Range. A 200 (range ignored) restarts the file; 206
+    /// appends. Stall timeout 45s, overall cap 1h.
+    private func downloadResuming(
+        url: URL, part: URL, file: ModelFile, alreadyDone: Int64
+    ) async throws {
+        let existing = fileSize(part) ?? 0
+        if existing == file.bytes { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 45
+        if existing > 0 {
+            request.setValue("bytes=\(existing)-",
+                             forHTTPHeaderField: "Range")
+        }
         try await withCheckedThrowingContinuation { continuation in
-            let delegate = DownloadDelegate(
+            let delegate = StreamDelegate(
+                part: part, existing: existing, expected: file.bytes,
                 onProgress: { [weak self] written in
                     Task { @MainActor in
-                        guard let self, case .downloading = self.state
-                        else { return }
-                        self.state = .downloading(
-                            progress: Double(alreadyDone + written)
-                                / Double(Self.totalBytes))
+                        self?.reportProgress(alreadyDone + written)
                     }
                 },
-                onFinish: { result in
-                    continuation.resume(with: result)
-                })
-            let session = URLSession(configuration: .default,
+                onFinish: { continuation.resume(with: $0) })
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest = 45
+            config.timeoutIntervalForResource = 3600
+            config.waitsForConnectivity = true
+            let session = URLSession(configuration: config,
                                      delegate: delegate,
                                      delegateQueue: nil)
             delegate.session = session
-            session.downloadTask(with: url).resume()
+            session.dataTask(with: request).resume()
         }
     }
 
@@ -164,47 +227,99 @@ final class VoiceModelStore: ObservableObject {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private final class DownloadDelegate: NSObject,
-        URLSessionDownloadDelegate {
+    private final class StreamDelegate: NSObject,
+        URLSessionDataDelegate {
         var session: URLSession?
+        private let part: URL
+        private let existing: Int64
+        private let expected: Int64
         private let onProgress: (Int64) -> Void
-        private let onFinish: (Result<(URL, URLResponse), Error>) -> Void
+        private let onFinish: (Result<Void, Error>) -> Void
+        private var handle: FileHandle?
+        private var written: Int64
         private var finished = false
-        init(onProgress: @escaping (Int64) -> Void,
-             onFinish: @escaping (Result<(URL, URLResponse), Error>) -> Void) {
+
+        init(part: URL, existing: Int64, expected: Int64,
+             onProgress: @escaping (Int64) -> Void,
+             onFinish: @escaping (Result<Void, Error>) -> Void) {
+            self.part = part
+            self.existing = existing
+            self.expected = expected
+            self.written = existing
             self.onProgress = onProgress
             self.onFinish = onFinish
         }
-        func urlSession(_ session: URLSession,
-                        downloadTask: URLSessionDownloadTask,
-                        didWriteData bytesWritten: Int64,
-                        totalBytesWritten: Int64,
-                        totalBytesExpectedToWrite: Int64) {
-            onProgress(totalBytesWritten)
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping
+                            (URLSession.ResponseDisposition) -> Void) {
+            guard let http = response as? HTTPURLResponse else {
+                completionHandler(.cancel)
+                finish(.failure(URLError(.badServerResponse)))
+                return
+            }
+            switch http.statusCode {
+            case 206: // range honored: append
+                break
+            case 200: // range ignored: restart
+                written = 0
+                try? FileManager.default.removeItem(at: part)
+            case 416 where existing == expected:
+                completionHandler(.cancel)
+                finish(.success(()))
+                return
+            default:
+                completionHandler(.cancel)
+                finish(.failure(URLError(.badServerResponse)))
+                return
+            }
+            if !FileManager.default.fileExists(atPath: part.path) {
+                FileManager.default.createFile(atPath: part.path,
+                                               contents: nil)
+            }
+            handle = try? FileHandle(forWritingTo: part)
+            if written > 0 {
+                _ = try? handle?.seekToEnd()
+            }
+            guard handle != nil else {
+                completionHandler(.cancel)
+                finish(.failure(URLError(.cannotCreateFile)))
+                return
+            }
+            onProgress(written)
+            completionHandler(.allow)
         }
-        func urlSession(_ session: URLSession,
-                        downloadTask: URLSessionDownloadTask,
-                        didFinishDownloadingTo location: URL) {
-            // Move out of the temp location synchronously; the
-            // system deletes it when this callback returns.
-            let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString)
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive data: Data) {
             do {
-                try FileManager.default.moveItem(at: location, to: dest)
-                finish(.success((dest,
-                                  downloadTask.response
-                                      ?? URLResponse())))
+                try handle?.write(contentsOf: data)
+                written += Int64(data.count)
+                onProgress(written)
             } catch {
+                dataTask.cancel()
                 finish(.failure(error))
             }
         }
+
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         didCompleteWithError error: Error?) {
-            if let error { finish(.failure(error)) }
+            if let error {
+                // .part stays on disk for resume.
+                finish(.failure(error))
+            } else if written >= expected {
+                finish(.success(()))
+            } else {
+                finish(.failure(URLError(.networkConnectionLost)))
+            }
         }
-        private func finish(_ result: Result<(URL, URLResponse), Error>) {
+
+        private func finish(_ result: Result<Void, Error>) {
             guard !finished else { return }
             finished = true
+            try? handle?.close()
+            handle = nil
             session?.finishTasksAndInvalidate()
             onFinish(result)
         }

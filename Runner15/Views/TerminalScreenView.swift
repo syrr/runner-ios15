@@ -210,7 +210,11 @@ private struct TerminalPage: View {
             Button("下载（约 239 MB）") { modelStore.download() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("SenseVoice 本地识别模型约 239 MB，下载后离线可用。可在设置中管理。")
+            if case .failed(let message) = modelStore.state {
+                Text("\(message)")
+            } else {
+                Text("SenseVoice 本地识别模型约 239 MB，下载后离线可用。可在设置中管理。")
+            }
         }
         .alert("语音输入", isPresented: Binding(
             get: { voice.errorMessage != nil },
