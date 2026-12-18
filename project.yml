@@ -10,6 +10,9 @@ packages:
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
     exactVersion: 1.21.0
+  sherpa-onnx:
+    url: https://github.com/k2-fsa/sherpa-onnx
+    exactVersion: 2.0.4
 targets:
   Runner15:
     type: application
@@ -21,6 +24,8 @@ targets:
         product: RunnerCore
       - package: SwiftTerm
         product: SwiftTerm
+      - package: sherpa-onnx
+        product: sherpa-onnx
     info:
       path: Runner15/Info.plist
       properties:
@@ -35,11 +40,12 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIRequiresFullScreen: false
+        NSMicrophoneUsageDescription: 按住说话时录音，用于本地语音识别输入
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.syrr.runner15
-        MARKETING_VERSION: "0.6.2"
-        CURRENT_PROJECT_VERSION: "28"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "29"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"

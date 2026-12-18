@@ -145,7 +145,16 @@ struct TerminalScreenView: View {
 /// One attached terminal: banners + SwiftTerm view.
 private struct TerminalPage: View {
     @StateObject private var controller: TerminalController
+    @StateObject private var voice = VoiceInputController()
+    @ObservedObject private var modelStore = VoiceModelStore.shared
     @Binding var fontSize: Double
+    @AppStorage("voiceDirectSend") private var directSend = true
+    @AppStorage("voicePunctuation") private var punctuation = true
+    @AppStorage("voiceRemoveFillers") private var removeFillers = true
+    @State private var textMode = false
+    @State private var draft = ""
+    @State private var showModelGuide = false
+    @FocusState private var draftFocused: Bool
 
     init(sessionId: String, connection: HostConnection,
          fontSize: Binding<Double>) {
@@ -187,10 +196,36 @@ private struct TerminalPage: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            terminalStack
+            if !controller.isStopped {
+                if voice.isRecording || voice.phase == .finishing {
+                    recognitionStrip
+                }
+                shortcutRow
+                bottomBar
+            }
+        }
+        .alert("语音模型未下载", isPresented: $showModelGuide) {
+            Button("下载（约 239 MB）") { modelStore.download() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("SenseVoice 本地识别模型约 239 MB，下载后离线可用。可在设置中管理。")
+        }
+        .alert("语音输入", isPresented: Binding(
+            get: { voice.errorMessage != nil },
+            set: { if !$0 { voice.errorMessage = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(voice.errorMessage ?? "")
+        }
+    }
+
+    private var terminalStack: some View {
         ZStack {
             TerminalRepresentable(controller: controller, fontSize: fontSize,
+                                 keyboardEnabled: false,
                                  onFontSizeChange: { fontSize = $0 })
-                .ignoresSafeArea(.container, edges: .bottom)
             if controller.isStopped {
                 stoppedCard
             } else if controller.loadingSnapshot {
@@ -207,7 +242,179 @@ private struct TerminalPage: View {
         }
         .overlay(alignment: .top) { bannerOverlay }
         .onAppear { controller.start() }
-        .onDisappear { controller.stop() }
+        .onDisappear {
+            voice.abort()
+            controller.stop()
+        }
+    }
+
+    // MARK: Voice / text bottom bar
+
+    /// One-line strip while holding: tips + live transcript with
+    /// the waveform overlaid behind the text. Hidden otherwise.
+    private var recognitionStrip: some View {
+        ZStack {
+            HStack(spacing: 3) {
+                ForEach(Array(voice.levels.enumerated()), id: \.offset) {
+                    _, level in
+                    Capsule()
+                        .fill(Color.green.opacity(0.35))
+                        .frame(width: 3,
+                               height: max(3, CGFloat(level) * 26))
+                }
+            }
+            .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                Text(voice.cancelArmed
+                     ? "松手取消"
+                     : (voice.phase == .finishing
+                        ? "识别中…" : "松手发送 · 上滑取消"))
+                    .font(.caption)
+                    .foregroundColor(voice.cancelArmed ? .red : .orange)
+                    .fixedSize()
+                Text(voice.transcript.isEmpty
+                     ? "正在识别…" : voice.transcript)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 12)
+        }
+        .frame(height: 34)
+        .background(Color.yellow.opacity(0.12))
+    }
+
+    private var shortcutRow: some View {
+        HStack(spacing: 6) {
+            shortcutKey("Esc", Data([0x1B]))
+            shortcutKey("Tab", Data([0x09]))
+            shortcutKey("←", Data("\u{1B}[D".utf8))
+            shortcutKey("↑", Data("\u{1B}[A".utf8))
+            shortcutKey("↓", Data("\u{1B}[B".utf8))
+            shortcutKey("→", Data("\u{1B}[C".utf8))
+            shortcutKey("^C", Data([0x03]))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color(UIColor.secondarySystemBackground))
+    }
+
+    private func shortcutKey(_ title: String, _ data: Data) -> some View {
+        Button(title) { controller.input(data) }
+            .font(.system(size: 13, weight: .medium, design: .monospaced))
+            .foregroundColor(.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .background(Color(UIColor.tertiarySystemBackground))
+            .cornerRadius(6)
+    }
+
+    @ViewBuilder
+    private var bottomBar: some View {
+        if textMode {
+            HStack(spacing: 10) {
+                Button {
+                    textMode = false
+                    draftFocused = false
+                } label: {
+                    Image(systemName: "mic.fill").font(.system(size: 18))
+                }
+                TextField("输入文字…", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($draftFocused)
+                    .submitLabel(.send)
+                    .onSubmit { sendDraft() }
+                Button("发送") { sendDraft() }
+                    .disabled(draft.isEmpty)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(UIColor.systemBackground))
+        } else {
+            HStack(spacing: 10) {
+                holdToTalkButton
+                Button {
+                    textMode = true
+                    DispatchQueue.main.async { draftFocused = true }
+                } label: {
+                    Image(systemName: "keyboard").font(.system(size: 20))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(UIColor.systemBackground))
+        }
+    }
+
+    private var holdToTalkButton: some View {
+        Text(voiceButtonTitle)
+            .font(.system(size: 15, weight: .medium))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(voice.isRecording
+                        ? (voice.cancelArmed ? Color.red : Color.green)
+                        : Color(UIColor.tertiarySystemBackground))
+            .foregroundColor(voice.isRecording ? .white : .primary)
+            .cornerRadius(10)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if !voice.isRecording
+                            && voice.phase == .idle {
+                            startVoice()
+                        }
+                        voice.setCancelArmed(
+                            value.translation.height < -60)
+                    }
+                    .onEnded { value in
+                        let cancelled = value.translation.height < -60
+                        voice.finish(cancelled: cancelled) { text in
+                            handleVoiceResult(text)
+                        }
+                    })
+    }
+
+    private var voiceButtonTitle: String {
+        switch modelStore.state {
+        case .downloading(let progress):
+            return "🎙 模型下载中 \(Int(progress * 100))%"
+        case .ready:
+            return voice.isRecording
+                ? (voice.cancelArmed ? "松手取消" : "🎙 松手发送")
+                : "🎙 按住说话"
+        default:
+            return "🎙 按住说话"
+        }
+    }
+
+    private func startVoice() {
+        modelStore.refreshState()
+        guard modelStore.isReady else {
+            if case .downloading = modelStore.state { return }
+            showModelGuide = true
+            return
+        }
+        voice.start(punctuation: punctuation,
+                    removeFillers: removeFillers)
+    }
+
+    private func handleVoiceResult(_ text: String) {
+        guard !text.isEmpty else { return }
+        if directSend {
+            controller.input(Data((text + "\r").utf8))
+        } else {
+            draft = text
+            textMode = true
+            DispatchQueue.main.async { draftFocused = true }
+        }
+    }
+
+    private func sendDraft() {
+        guard !draft.isEmpty else { return }
+        controller.input(Data((draft + "\r").utf8))
+        draft = ""
     }
 
     /// Paused/exited card for a session with no live terminal:
@@ -294,6 +501,9 @@ private struct TerminalPage: View {
 private struct TerminalRepresentable: UIViewRepresentable {
     @ObservedObject var controller: TerminalController
     var fontSize: Double
+    /// Voice-first UI: the terminal never raises the keyboard by
+    /// itself; text entry goes through the bottom bar.
+    var keyboardEnabled: Bool
     var onFontSizeChange: (Double) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -311,7 +521,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
         context.coordinator.onFontSizeChange = onFontSizeChange
         context.coordinator.syncGeneration(container)
         context.coordinator.applyFont(container)
-        if controller.isStopped {
+        if controller.isStopped || !keyboardEnabled {
             container.terminalView?.resignFirstResponder()
         }
     }
@@ -391,9 +601,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
             container.install(terminal)
             controller.terminalView = terminal
             installGestures(on: terminal)
-            if (wasFirstResponder || generation == 0), !controller.isStopped {
-                DispatchQueue.main.async { terminal.becomeFirstResponder() }
-            }
+            _ = wasFirstResponder
         }
 
         // MARK: Gestures: pinch (font), pans (scroll)

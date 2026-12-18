@@ -5,6 +5,11 @@ struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @State private var showSignOutConfirm = false
     @AppStorage("terminalFontSize") private var fontSize = 13.0
+    @AppStorage("voiceDirectSend") private var directSend = true
+    @AppStorage("voicePunctuation") private var punctuation = true
+    @AppStorage("voiceRemoveFillers") private var removeFillers = true
+    @ObservedObject private var modelStore = VoiceModelStore.shared
+    @State private var showDeleteModel = false
     @State private var updateState: UpdateState = .idle
 
     private enum UpdateState: Equatable {
@@ -44,6 +49,12 @@ struct SettingsView: View {
                     }
                 }
             }
+            Section(header: Text("语音输入")) {
+                Toggle("松手直接发送", isOn: $directSend)
+                Toggle("自动标点", isOn: $punctuation)
+                Toggle("去语气词", isOn: $removeFillers)
+                voiceModelRows
+            }
             Section(header: Text("关于")) {
                 HStack {
                     Text("版本")
@@ -64,6 +75,14 @@ struct SettingsView: View {
                 Text("注销将从账号中移除本设备（身份密钥保留，重新连接时指纹不变）。")
             }
         }
+        .onAppear { modelStore.refreshState() }
+        .confirmationDialog("删除语音模型？", isPresented: $showDeleteModel,
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) { modelStore.delete() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后语音输入需重新下载模型（约 239 MB）。")
+        }
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("注销这台设备？", isPresented: $showSignOutConfirm,
@@ -74,6 +93,32 @@ struct SettingsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将从账号中移除本设备（身份密钥保留，重新连接时指纹不变）。")
+        }
+    }
+
+    @ViewBuilder
+    private var voiceModelRows: some View {
+        switch modelStore.state {
+        case .missing:
+            Button("下载语音模型（约 239 MB）") { modelStore.download() }
+        case .downloading(let progress):
+            HStack(spacing: 10) {
+                ProgressView(value: progress)
+                Text("\(Int(progress * 100))%")
+                    .foregroundColor(.secondary)
+            }
+        case .ready:
+            HStack {
+                Text("SenseVoice 模型")
+                Spacer()
+                Text("已下载 · 239 MB").foregroundColor(.secondary)
+            }
+            Button("删除语音模型", role: .destructive) {
+                showDeleteModel = true
+            }
+        case .failed(let message):
+            Text(message).foregroundColor(.red).font(.caption)
+            Button("重新下载语音模型") { modelStore.download() }
         }
     }
 
