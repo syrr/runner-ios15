@@ -34,16 +34,16 @@ final class VoiceModelStore: ObservableObject {
 
     static var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
 
-    var directory: URL {
+    nonisolated var directory: URL {
         let support = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return support.appendingPathComponent("SenseVoice", isDirectory: true)
     }
 
-    var modelPath: String {
+    nonisolated var modelPath: String {
         directory.appendingPathComponent("model.int8.onnx").path
     }
-    var tokensPath: String {
+    nonisolated var tokensPath: String {
         directory.appendingPathComponent("tokens.txt").path
     }
 
