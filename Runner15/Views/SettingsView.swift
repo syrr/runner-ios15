@@ -8,6 +8,8 @@ struct SettingsView: View {
     @AppStorage("voiceDirectSend") private var directSend = true
     @AppStorage("voicePunctuation") private var punctuation = true
     @AppStorage("voiceRemoveFillers") private var removeFillers = true
+    @AppStorage(SessionNotifier.enabledKey)
+    private var sessionNotifications = true
     @ObservedObject private var modelStore = VoiceModelStore.shared
     @State private var showDeleteModel = false
     @State private var updateState: UpdateState = .idle
@@ -54,6 +56,19 @@ struct SettingsView: View {
                 Toggle("自动标点", isOn: $punctuation)
                 Toggle("去语气词", isOn: $removeFillers)
                 voiceModelRows
+            }
+            Section {
+                Toggle("任务完成 / 等你决策时通知",
+                       isOn: $sessionNotifications)
+                    .onChange(of: sessionNotifications) { on in
+                        if on {
+                            appState.notifier.ensureAuthorization()
+                        }
+                    }
+            } header: {
+                Text("会话通知")
+            } footer: {
+                Text("覆盖所有已配对在线节点。App 在前台、刚切到后台或被系统后台刷新唤醒时可及时通知；长时间挂起或被杀后无法保证（无推送服务器），回到 App 时会补发期间的变化。")
             }
             Section(header: Text("关于")) {
                 HStack {

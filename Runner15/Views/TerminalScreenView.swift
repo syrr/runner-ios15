@@ -381,6 +381,9 @@ private struct TerminalPage: View {
         case .downloading(let progress):
             return "🎙 模型下载中 \(Int(progress * 100))%"
         case .ready:
+            if voice.phase == .awaitingPermission {
+                return "等待麦克风授权…"
+            }
             if voice.phase == .finishing { return "识别中…" }
             return voice.isRecording
                 ? (voice.cancelArmed

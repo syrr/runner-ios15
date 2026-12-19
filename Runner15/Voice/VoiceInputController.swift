@@ -9,6 +9,13 @@ import Foundation
 final class VoiceInputController: ObservableObject {
     enum Phase: Equatable {
         case idle
+        /// System mic-permission dialog is up (first use).
+        /// The audio engine must not be touched in this state:
+        /// an engine created before permission is granted can
+        /// report a 0 Hz / 0-channel input format, and
+        /// installTap with it raises an uncatchable exception
+        /// (the first-use crash after tapping Allow).
+        case awaitingPermission
         case recording(cancelArmed: Bool)
         case finishing
     }
@@ -25,7 +32,12 @@ final class VoiceInputController: ObservableObject {
     }
     var cancelArmed: Bool { phase == .recording(cancelArmed: true) }
 
-    private let engine = AVAudioEngine()
+    /// Created fresh per recording, after permission is granted
+    /// and the session is active, so the input format is real.
+    private var engine: AVAudioEngine?
+    /// Finger lifted while the permission dialog was up: on
+    /// grant, return to ready instead of recording unattended.
+    private var pressEndedDuringPermission = false
     private var samples: [Float] = []
     private var decodeTimer: Timer?
     private var decodeInFlight = false
@@ -40,17 +52,35 @@ final class VoiceInputController: ObservableObject {
         self.punctuation = punctuation
         self.removeFillers = removeFillers
         errorMessage = nil
-        AVAudioSession.sharedInstance().requestRecordPermission {
-            [weak self] granted in
-            Task { @MainActor in
-                guard let self else { return }
-                if granted {
-                    self.beginRecording()
-                } else {
-                    self.errorMessage =
-                        "没有麦克风权限，请在系统设置中允许 Runner15 使用麦克风"
+        let session = AVAudioSession.sharedInstance()
+        switch session.recordPermission {
+        case .granted:
+            beginRecording()
+        case .denied:
+            errorMessage =
+                "没有麦克风权限，请在系统设置中允许 Runner15 使用麦克风"
+        case .undetermined:
+            phase = .awaitingPermission
+            pressEndedDuringPermission = false
+            session.requestRecordPermission { [weak self] granted in
+                Task { @MainActor in
+                    guard let self,
+                          self.phase == .awaitingPermission
+                    else { return }
+                    self.phase = .idle
+                    if !granted {
+                        self.errorMessage =
+                            "没有麦克风权限，请在系统设置中允许 Runner15 使用麦克风"
+                    } else if !self.pressEndedDuringPermission {
+                        self.beginRecording()
+                    }
+                    // Granted after the finger already lifted
+                    // (tapping Allow ends the press): stay ready,
+                    // next hold records normally.
                 }
             }
+        @unknown default:
+            errorMessage = "麦克风权限状态未知，请重试"
         }
     }
 
@@ -68,14 +98,23 @@ final class VoiceInputController: ObservableObject {
             errorMessage = "无法启动录音：\(error.localizedDescription)"
             return
         }
+        let engine = AVAudioEngine()
+        self.engine = engine
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
-        guard let target = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32, sampleRate: 16000,
-            channels: 1, interleaved: false),
-            let converter = AVAudioConverter(from: format, to: target)
+        // A 0 Hz / 0-channel format (permission or route not
+        // ready) makes installTap raise an NSException that
+        // Swift cannot catch — refuse cleanly instead.
+        guard format.sampleRate > 0, format.channelCount > 0,
+              let target = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: 16000,
+                channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: format, to: target)
         else {
-            errorMessage = "无法初始化音频转换"
+            self.engine = nil
+            try? session.setActive(
+                false, options: .notifyOthersOnDeactivation)
+            errorMessage = "麦克风未就绪，请再按住一次"
             return
         }
         input.installTap(onBus: 0, bufferSize: 4096, format: format) {
@@ -110,6 +149,9 @@ final class VoiceInputController: ObservableObject {
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
+            self.engine = nil
+            try? session.setActive(
+                false, options: .notifyOthersOnDeactivation)
             errorMessage = "无法启动录音：\(error.localizedDescription)"
             return
         }
@@ -158,6 +200,13 @@ final class VoiceInputController: ObservableObject {
     /// Release: final decode, then completion with processed
     /// text (empty if cancelled or nothing recognized).
     func finish(cancelled: Bool, completion: @escaping (String) -> Void) {
+        if phase == .awaitingPermission {
+            // Released while the system dialog is up; the
+            // permission callback decides what happens next.
+            pressEndedDuringPermission = true
+            completion("")
+            return
+        }
         guard isRecording else { completion(""); return }
         stopEngine()
         if cancelled {
@@ -194,8 +243,11 @@ final class VoiceInputController: ObservableObject {
     private func stopEngine() {
         decodeTimer?.invalidate()
         decodeTimer = nil
-        if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
+        if let engine {
+            if engine.isRunning { engine.stop() }
+            engine.inputNode.removeTap(onBus: 0)
+            self.engine = nil
+        }
         try? AVAudioSession.sharedInstance()
             .setActive(false, options: .notifyOthersOnDeactivation)
     }

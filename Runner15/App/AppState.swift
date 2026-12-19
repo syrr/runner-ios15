@@ -16,10 +16,12 @@ final class AppState: ObservableObject {
     let pool = ConnectionPool()
     /// Follow claims badging hosts that need the person.
     let attention: AttentionMonitor
+    /// Local notifications on cross-node session transitions.
+    let notifier = SessionNotifier()
     private var cancellables: Set<AnyCancellable> = []
 
     init() {
-        attention = AttentionMonitor(pool: pool)
+        attention = AttentionMonitor(pool: pool, notifier: notifier)
         identity = IdentityKey.loadOrCreate()
         if let stored = KeychainStore.get(StorageKey.enrollment),
            let data = stored.data(using: .utf8) {

@@ -85,6 +85,14 @@ final class ConnectionPool: ObservableObject {
         }
     }
 
+    /// Current overview of every live channel (main + follows),
+    /// for cross-node status consumers like the notifier.
+    func overviewSnapshots() -> [(ComputerHost, Overview)] {
+        connections.values.compactMap { connection in
+            connection.overview.map { (connection.host, $0) }
+        }
+    }
+
     /// Sign-out: drop everything.
     func disconnectAll() {
         for connection in connections.values { connection.disconnect() }

@@ -15,17 +15,22 @@ final class AttentionMonitor: ObservableObject {
     @Published private(set) var badges: [String: HostBadges] = [:]
 
     private let pool: ConnectionPool
+    private let notifier: SessionNotifier
     private var poolCancellable: AnyCancellable?
     private var lastHosts: [ComputerHost] = []
     private var lastCredential: String?
     private var lastExcluding: Set<String> = []
     private let maxFollows = 8
 
-    init(pool: ConnectionPool) {
+    init(pool: ConnectionPool, notifier: SessionNotifier) {
         self.pool = pool
-        // Any channel's overview move can change badge counts.
+        self.notifier = notifier
+        // Any channel's overview move can change badge counts
+        // and may be a notify-worthy session transition.
         poolCancellable = pool.objectWillChange.sink { [weak self] _ in
-            self?.refreshBadges()
+            guard let self else { return }
+            self.refreshBadges()
+            self.notifier.scheduleIngest(pool: self.pool)
         }
     }
 
@@ -53,6 +58,7 @@ final class AttentionMonitor: ObservableObject {
 
     /// Sign-out: drop follow claims and every pooled channel.
     func stopAll() {
+        notifier.reset()
         pool.disconnectAll()
         badges = [:]
         lastHosts = []
