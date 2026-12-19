@@ -199,9 +199,6 @@ private struct TerminalPage: View {
         VStack(spacing: 0) {
             terminalStack
             if !controller.isStopped {
-                if voice.isRecording || voice.phase == .finishing {
-                    recognitionStrip
-                }
                 shortcutRow
                 bottomBar
             }
@@ -238,6 +235,17 @@ private struct TerminalPage: View {
             }
         }
         .overlay(alignment: .top) { bannerOverlay }
+        // Recognition strip floats over the terminal's bottom
+        // edge, never taking layout height: in the VStack it
+        // shrank the terminal on press, firing a viewport
+        // resize + host redraw (visible jitter), and again on
+        // release.
+        .overlay(alignment: .bottom) {
+            if !controller.isStopped,
+               voice.isRecording || voice.phase == .finishing {
+                recognitionStrip
+            }
+        }
         .onAppear { controller.start() }
         .onDisappear {
             voice.abort()
@@ -247,8 +255,10 @@ private struct TerminalPage: View {
 
     // MARK: Voice / text bottom bar
 
-    /// One-line strip while holding: tips + live transcript with
-    /// the waveform overlaid behind the text. Hidden otherwise.
+    /// One-line strip while holding: the live transcript takes
+    /// the whole line, waveform overlaid behind it. State hints
+    /// （松手发送/上滑取消） live on the button, not here.
+    /// Hidden otherwise.
     private var recognitionStrip: some View {
         ZStack {
             HStack(spacing: 3) {
@@ -261,25 +271,18 @@ private struct TerminalPage: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            HStack(spacing: 8) {
-                Text(voice.cancelArmed
-                     ? "松手取消"
-                     : (voice.phase == .finishing
-                        ? "识别中…" : "松手发送 · 上滑取消"))
-                    .font(.caption)
-                    .foregroundColor(voice.cancelArmed ? .red : .orange)
-                    .fixedSize()
-                Text(voice.transcript.isEmpty
-                     ? "正在识别…" : voice.transcript)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, 12)
+            Text(voice.transcript.isEmpty
+                 ? "正在识别…" : voice.transcript)
+                .font(.subheadline)
+                .foregroundColor(voice.cancelArmed ? .red : .primary)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
         }
         .frame(height: 34)
-        .background(Color.yellow.opacity(0.12))
+        .background(Color(UIColor.systemBackground).opacity(0.88))
+        .allowsHitTesting(false)
     }
 
     private var shortcutRow: some View {
@@ -378,8 +381,10 @@ private struct TerminalPage: View {
         case .downloading(let progress):
             return "🎙 模型下载中 \(Int(progress * 100))%"
         case .ready:
+            if voice.phase == .finishing { return "识别中…" }
             return voice.isRecording
-                ? (voice.cancelArmed ? "松手取消" : "🎙 松手发送")
+                ? (voice.cancelArmed
+                   ? "松手取消" : "🎙 松手发送 · 上滑取消")
                 : "🎙 按住说话"
         default:
             return "🎙 按住说话"
@@ -569,7 +574,11 @@ private struct TerminalRepresentable: UIViewRepresentable {
         context.coordinator.onFontSizeChange = onFontSizeChange
         context.coordinator.syncGeneration(container)
         context.coordinator.applyFont(container)
-        if controller.isStopped || !keyboardEnabled {
+        // Voice levels publish at audio-buffer rate and re-run
+        // this update; only touch first-responder state when it
+        // actually needs to change.
+        if (controller.isStopped || !keyboardEnabled),
+           container.terminalView?.isFirstResponder == true {
             container.terminalView?.resignFirstResponder()
         }
     }
