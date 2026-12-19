@@ -206,15 +206,8 @@ private struct TerminalPage: View {
                 bottomBar
             }
         }
-        .alert("语音模型未下载", isPresented: $showModelGuide) {
-            Button("下载（约 239 MB）") { modelStore.download() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            if case .failed(let message) = modelStore.state {
-                Text("\(message)")
-            } else {
-                Text("SenseVoice 本地识别模型约 239 MB，下载后离线可用。可在设置中管理。")
-            }
+        .sheet(isPresented: $showModelGuide) {
+            modelDownloadSheet
         }
         .alert("语音输入", isPresented: Binding(
             get: { voice.errorMessage != nil },
@@ -393,10 +386,61 @@ private struct TerminalPage: View {
         }
     }
 
+    /// First-hold guidance + live download progress (bytes,
+    /// source, elapsed). A dead source shows frozen bytes and
+    /// rotates within ~20 s; cancel keeps the .part for resume.
+    private var modelDownloadSheet: some View {
+        NavigationView {
+            VStack(spacing: 16) {
+                Image(systemName: "mic.circle")
+                    .font(.system(size: 44))
+                    .foregroundColor(.green)
+                Text("SenseVoice 本地识别模型约 239 MB，下载后离线可用。可在设置中管理。")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                switch modelStore.state {
+                case .downloading(let progress):
+                    ProgressView(value: progress)
+                    Text(modelStore.statusText)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("取消下载", role: .destructive) {
+                        modelStore.cancelDownload()
+                    }
+                case .ready:
+                    Text("模型已下载，可以按住说话了。")
+                        .foregroundColor(.green)
+                    Button("完成") { showModelGuide = false }
+                case .failed(let message):
+                    Text(message)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .multilineTextAlignment(.center)
+                    Button("重新下载") { modelStore.download() }
+                case .missing:
+                    Button("下载（约 239 MB）") {
+                        modelStore.download()
+                    }
+                    .font(.headline)
+                }
+                Spacer()
+            }
+            .padding(24)
+            .navigationTitle("语音模型")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showModelGuide = false }
+                }
+            }
+        }
+    }
+
     private func startVoice() {
         modelStore.refreshState()
         guard modelStore.isReady else {
-            if case .downloading = modelStore.state { return }
             showModelGuide = true
             return
         }

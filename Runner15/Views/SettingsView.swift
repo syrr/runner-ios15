@@ -107,9 +107,12 @@ struct SettingsView: View {
                 Text("\(Int(progress * 100))%")
                     .foregroundColor(.secondary)
             }
-            if !modelStore.statusText.isEmpty {
-                Text(modelStore.statusText)
-                    .font(.caption).foregroundColor(.secondary)
+            // Live bytes + source + elapsed: a dead source is
+            // visible (bytes frozen) and rotates within ~20 s.
+            Text(modelStore.statusText)
+                .font(.caption).foregroundColor(.secondary)
+            Button("取消下载", role: .destructive) {
+                modelStore.cancelDownload()
             }
         case .ready:
             HStack {
