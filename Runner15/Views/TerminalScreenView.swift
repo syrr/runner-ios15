@@ -53,8 +53,10 @@ struct TerminalScreenView: View {
                             })
 
                 // Drawer stays in the hierarchy and slides via
-                // offset; scrim fades.
-                Color.black.opacity(drawerOpen ? 0.45 : 0)
+                // offset; scrim fades. Kept very light (with no
+                // drawer shadow) so drawer + terminal read as
+                // one flat surface, not two stacked layers.
+                Color.black.opacity(drawerOpen ? 0.12 : 0)
                     .allowsHitTesting(drawerOpen)
                     .onTapGesture { closeDrawer() }
                 drawer
@@ -129,7 +131,13 @@ struct TerminalScreenView: View {
         .frame(width: UIScreen.main.bounds.width * 0.78)
         .frame(maxHeight: .infinity)
         .background(Color(UIColor.systemBackground))
-        .shadow(color: .black.opacity(0.3), radius: 12, x: 4)
+        // No elevation shadow: hairline edge only, same flat
+        // treatment as the title bar's bottom divider.
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color(UIColor.separator))
+                .frame(width: 0.5)
+        }
         .gesture(
             DragGesture(minimumDistance: 20)
                 .onEnded { value in
