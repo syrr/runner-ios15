@@ -19,6 +19,9 @@ struct SettingsView: View {
         case checking
         case upToDate
         case available(version: String, ipaURL: URL)
+        case probing(version: String, ipaURL: URL)
+        case installFailed(version: String, ipaURL: URL,
+                           message: String)
         case failed(String)
     }
 
@@ -168,18 +171,30 @@ struct SettingsView: View {
             // one cell highlight together when tapped.
             Group {
                 Text("发现新版本 \(version)")
+                // Probe direct + mirror and hand TrollStore a
+                // URL that actually answers on this network:
+                // ghfast.top does not resolve on some networks
+                // (NSURLError -1003 in TrollStore), GitHub
+                // direct is slow/blocked on others.
                 Button("通过 TrollStore 安装") {
-                    installViaTrollStore(ipaURL)
+                    installProbing(version: version, ipaURL: ipaURL)
                 }
-                // GitHub release downloads are slow/blocked on
-                // some networks; ghfast.top mirrors the asset.
-                // (The update check itself still uses the
-                // GitHub API directly — the mirror rejects it.)
-                Button("通过 TrollStore 安装（镜像加速）") {
-                    if let mirror = URL(string:
-                        "https://ghfast.top/" + ipaURL.absoluteString) {
-                        installViaTrollStore(mirror)
-                    }
+                Button("下载 IPA") {
+                    UIApplication.shared.open(ipaURL)
+                }
+                .foregroundColor(.secondary)
+            }
+        case .probing:
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("正在选择可用的下载源…")
+                    .foregroundColor(.secondary)
+            }
+        case .installFailed(let version, let ipaURL, let message):
+            Group {
+                Text(message).foregroundColor(.red).font(.caption)
+                Button("重试安装") {
+                    installProbing(version: version, ipaURL: ipaURL)
                 }
                 Button("下载 IPA") {
                     UIApplication.shared.open(ipaURL)
@@ -212,6 +227,54 @@ struct SettingsView: View {
             } catch {
                 updateState = .failed("检查更新失败")
             }
+        }
+    }
+
+    /// Probe GitHub direct and the ghfast mirror with a 1-byte
+    /// Range request (8s cap, no connectivity waiting) and hand
+    /// TrollStore the first source that answers, direct first.
+    /// Neither answering → clear error + retry, instead of
+    /// TrollStore failing with an opaque NSURLError.
+    private func installProbing(version: String, ipaURL: URL) {
+        updateState = .probing(version: version, ipaURL: ipaURL)
+        Task {
+            var candidates: [(label: String, url: URL)] =
+                [("GitHub 直连", ipaURL)]
+            if let mirror = URL(string:
+                "https://ghfast.top/" + ipaURL.absoluteString) {
+                candidates.append(("ghfast 镜像", mirror))
+            }
+            for candidate in candidates {
+                if await Self.probe(candidate.url) {
+                    updateState = .available(
+                        version: version, ipaURL: ipaURL)
+                    installViaTrollStore(candidate.url)
+                    return
+                }
+            }
+            updateState = .installFailed(
+                version: version, ipaURL: ipaURL,
+                message: "直连与镜像都无法访问，请检查网络后重试")
+        }
+    }
+
+    private static func probe(_ url: URL) async -> Bool {
+        var request = URLRequest(url: url)
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        request.timeoutInterval = 8
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 8
+        do {
+            let (_, response) = try await URLSession(
+                configuration: config).data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return false
+            }
+            return (200..<300).contains(http.statusCode)
+        } catch {
+            return false
         }
     }
 
