@@ -8,6 +8,10 @@ import SwiftUI
 struct AccordionView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject var model: AccordionModel
+    /// Drawer only: hide the first node's top separator. That
+    /// hairline under the title bar made the flat drawer read
+    /// as a second stacked card; separators between nodes stay.
+    var hideFirstNodeTopSeparator = false
     var onSelectSession: (ComputerHost, String) -> Void
 
     var body: some View {
@@ -24,8 +28,13 @@ struct AccordionView: View {
                 if remoteHosts.isEmpty && !model.isLoadingHosts {
                     Text("暂无节点").foregroundColor(.secondary)
                 }
-                ForEach(remoteHosts) { host in
+                ForEach(Array(remoteHosts.enumerated()),
+                        id: \.element.id) { index, host in
                     hostRow(host)
+                        .listRowSeparator(
+                            hideFirstNodeTopSeparator && index == 0
+                                ? .hidden : .automatic,
+                            edges: .top)
                     if model.expandedHostId == host.id {
                         expandedContent(host)
                     }

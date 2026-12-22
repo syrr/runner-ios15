@@ -121,7 +121,8 @@ struct TerminalScreenView: View {
 
     private var drawer: some View {
         VStack(alignment: .leading, spacing: 0) {
-            AccordionView(model: model) { host, sessionId in
+            AccordionView(model: model,
+                          hideFirstNodeTopSeparator: true) { host, sessionId in
                 model.openSession(host: host, sessionId: sessionId)
                 closeDrawer()
             }
