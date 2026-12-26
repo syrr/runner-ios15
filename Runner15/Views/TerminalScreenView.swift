@@ -584,15 +584,11 @@ private struct TerminalRepresentable: UIViewRepresentable {
     func updateUIView(_ container: TerminalContainerView, context: Context) {
         context.coordinator.fontSize = fontSize
         context.coordinator.onFontSizeChange = onFontSizeChange
+        context.coordinator.keyboardEnabled =
+            keyboardEnabled && !controller.isStopped
         context.coordinator.syncGeneration(container)
         context.coordinator.applyFont(container)
-        // Voice levels publish at audio-buffer rate and re-run
-        // this update; only touch first-responder state when it
-        // actually needs to change.
-        if (controller.isStopped || !keyboardEnabled),
-           container.terminalView?.isFirstResponder == true {
-            container.terminalView?.resignFirstResponder()
-        }
+        context.coordinator.applyInputMode(container)
     }
 
     @MainActor
@@ -601,6 +597,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
         private let controller: TerminalController
         private var generation = -1
         var fontSize: Double = 13
+        var keyboardEnabled = false
         var onFontSizeChange: ((Double) -> Void)?
         // Two-finger gesture arbitration: whichever signal moves
         // first wins — scale change = pinch font, same-direction
@@ -638,6 +635,37 @@ private struct TerminalRepresentable: UIViewRepresentable {
             }
         }
 
+        /// Single owner of the terminal's input view. Idempotent:
+        /// voice levels re-run updateUIView at audio-buffer rate,
+        /// so only reload input views on an actual change. Never
+        /// resigns first responder — selection/copy menu needs it,
+        /// and with the empty input view there is no keyboard to
+        /// dismiss.
+        func applyInputMode(_ container: TerminalContainerView) {
+            guard let terminal = container.terminalView else { return }
+            applyInputMode(to: terminal)
+        }
+
+        private func applyInputMode(to terminal: TerminalView) {
+            if keyboardEnabled && !keyboardSuppressed {
+                if terminal.inputView != nil
+                    || terminal.inputAccessoryView !== shortcutBar {
+                    terminal.inputView = nil
+                    terminal.inputAccessoryView = shortcutBar
+                    if terminal.isFirstResponder {
+                        terminal.reloadInputViews()
+                    }
+                }
+            } else if terminal.inputView !== emptyInputView
+                        || terminal.inputAccessoryView != nil {
+                terminal.inputView = emptyInputView
+                terminal.inputAccessoryView = nil
+                if terminal.isFirstResponder {
+                    terminal.reloadInputViews()
+                }
+            }
+        }
+
         init(controller: TerminalController) {
             self.controller = controller
         }
@@ -666,7 +694,14 @@ private struct TerminalRepresentable: UIViewRepresentable {
             shortcutBar = ShortcutBar(
                 terminalView: terminal,
                 send: { [weak controller] data in controller?.input(data) })
-            terminal.inputAccessoryView = shortcutBar
+            // Voice-first: install the empty input view up front.
+            // SwiftTerm becomes first responder on tap; with the
+            // system input view that raised the keyboard, then a
+            // SwiftUI update resigned it — keyboard flashed up and
+            // dropped back to the voice bar. Suppressed from the
+            // start, a tap never raises it; text entry stays on
+            // the bottom bar's explicit keyboard button.
+            applyInputMode(to: terminal)
             container.install(terminal)
             controller.terminalView = terminal
             installGestures(on: terminal)
@@ -725,9 +760,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
             // Become first responder (for SwiftTerm's menu) with an
             // empty input view: selection without the keyboard.
             keyboardSuppressed = true
-            terminal.inputView = emptyInputView
-            terminal.inputAccessoryView = nil
-            terminal.reloadInputViews()
+            applyInputMode(to: terminal)
         }
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -735,13 +768,11 @@ private struct TerminalRepresentable: UIViewRepresentable {
                   let terminal = gesture.view as? TerminalView,
                   keyboardSuppressed
             else { return }
+            // Clearing long-press suppression must not raise the
+            // keyboard in voice mode: applyInputMode only restores
+            // the system input view when keyboardEnabled.
             keyboardSuppressed = false
-            terminal.inputView = nil
-            terminal.inputAccessoryView = shortcutBar
-            terminal.reloadInputViews()
-            if !terminal.isFirstResponder {
-                terminal.becomeFirstResponder()
-            }
+            applyInputMode(to: terminal)
         }
 
         func gestureRecognizerShouldBegin(
