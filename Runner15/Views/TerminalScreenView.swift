@@ -160,7 +160,12 @@ private struct TerminalPage: View {
     @AppStorage("voiceDirectSend") private var directSend = true
     @AppStorage("voicePunctuation") private var punctuation = true
     @AppStorage("voiceRemoveFillers") private var removeFillers = true
-    @State private var textMode = false
+    /// Last input method the user chose (voice vs text),
+    /// persisted across sessions and app launches: opening or
+    /// switching a session restores it, never auto-switches.
+    /// Only the mic/keyboard buttons change it (plus the
+    /// explicit voice-confirm-in-draft setting).
+    @AppStorage("lastInputTextMode") private var textMode = false
     @State private var draft = ""
     @State private var showModelGuide = false
     @FocusState private var draftFocused: Bool
@@ -255,7 +260,16 @@ private struct TerminalPage: View {
                 recognitionStrip
             }
         }
-        .onAppear { controller.start() }
+        .onAppear {
+            controller.start()
+            // Restoring text mode means restoring its keyboard,
+            // not just the draft bar. Voice mode raises no
+            // keyboard: terminal tap cannot raise it (empty
+            // inputView), so nothing auto-switches either way.
+            if textMode, !controller.isStopped {
+                DispatchQueue.main.async { draftFocused = true }
+            }
+        }
         .onDisappear {
             voice.abort()
             controller.stop()
