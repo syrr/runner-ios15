@@ -575,6 +575,24 @@ private struct TerminalPage: View {
     }
 }
 
+/// Terminal that never takes first responder from a content tap.
+/// SwiftTerm's singleTap calls becomeFirstResponder() whenever it
+/// is not already first responder; an empty inputView alone did
+/// not stop the full keyboard switching in on device (the tap
+/// still stole first responder from the voice bar / draft field,
+/// and the system then presented its keyboard for the terminal).
+/// Gating canBecomeFirstResponder makes a content tap a no-op for
+/// input: voice stays voice, text draft keeps its keyboard. The
+/// coordinator temporarily allows it only for long-press /
+/// double-tap selection, where the edit menu needs first
+/// responder, always with the empty input view installed.
+private final class RunnerTerminalView: TerminalView {
+    var allowsFirstResponder = false
+    override var canBecomeFirstResponder: Bool {
+        allowsFirstResponder
+    }
+}
+
 /// SwiftTerm view host. Rebuilds the TerminalView when the controller
 /// bumps `generation` (snapshot replay into a fresh emulator).
 private struct TerminalRepresentable: UIViewRepresentable {
@@ -626,6 +644,8 @@ private struct TerminalRepresentable: UIViewRepresentable {
         private weak var altScreenPanGesture: UIPanGestureRecognizer?
         private weak var longPressObserver: UILongPressGestureRecognizer?
         private weak var tapObserver: UITapGestureRecognizer?
+        private weak var doubleTapObserver: UITapGestureRecognizer?
+        private weak var tripleTapObserver: UITapGestureRecognizer?
         // Keyboard suppression for long-press selection: SwiftTerm's
         // inputView/inputAccessoryView are public but not open, so
         // suppression swaps them on the instance instead of a
@@ -692,7 +712,7 @@ private struct TerminalRepresentable: UIViewRepresentable {
             guard generation != controller.generation else { return }
             generation = controller.generation
             let wasFirstResponder = container.terminalView?.isFirstResponder ?? false
-            let terminal = TerminalView(
+            let terminal = RunnerTerminalView(
                 frame: container.bounds,
                 font: UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular))
             terminal.terminalDelegate = self
@@ -762,31 +782,77 @@ private struct TerminalRepresentable: UIViewRepresentable {
             tap.delegate = self
             terminal.addGestureRecognizer(tap)
             tapObserver = tap
+            // Double/triple-tap word/line selection shows the edit
+            // menu without becoming first responder in SwiftTerm;
+            // allow + take it (empty input view, no keyboard) so
+            // Copy/Paste keep working.
+            for taps in [2, 3] {
+                let multi = UITapGestureRecognizer(
+                    target: self,
+                    action: #selector(handleSelectionTap(_:)))
+                multi.numberOfTapsRequired = taps
+                multi.delegate = self
+                terminal.addGestureRecognizer(multi)
+                if taps == 2 { doubleTapObserver = multi }
+                else { tripleTapObserver = multi }
+            }
         }
 
         @objc private func handleLongPress(
             _ gesture: UILongPressGestureRecognizer
         ) {
             guard gesture.state == .began,
-                  let terminal = gesture.view as? TerminalView,
-                  !terminal.isFirstResponder, !keyboardSuppressed
+                  let terminal = gesture.view as? RunnerTerminalView,
+                  !terminal.isFirstResponder
             else { return }
-            // Become first responder (for SwiftTerm's menu) with an
+            // Allow first responder (for SwiftTerm's menu) with an
             // empty input view: selection without the keyboard.
+            // Ours fires at 0.45s, before SwiftTerm's 0.7s
+            // long-press calls becomeFirstResponder().
             keyboardSuppressed = true
+            terminal.allowsFirstResponder = true
             applyInputMode(to: terminal)
         }
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended,
-                  let terminal = gesture.view as? TerminalView,
-                  keyboardSuppressed
+                  let terminal = gesture.view as? RunnerTerminalView
             else { return }
-            // Clearing long-press suppression must not raise the
-            // keyboard in voice mode: applyInputMode only restores
-            // the system input view when keyboardEnabled.
-            keyboardSuppressed = false
+            // A content tap must never switch input method: with
+            // allowsFirstResponder false SwiftTerm's singleTap
+            // becomeFirstResponder() is refused, so voice mode
+            // keeps the voice bar and text mode keeps the draft
+            // keyboard. If selection had temporarily allowed it,
+            // hand first responder back after SwiftTerm's own tap
+            // handling (clear selection / hide menu) has run —
+            // its singleTap waits for double-tap to fail, hence
+            // the delay — unless a selection is still active.
+            guard terminal.allowsFirstResponder else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                [weak self, weak terminal] in
+                guard let self, let terminal,
+                      !terminal.selection.active else { return }
+                terminal.allowsFirstResponder = false
+                self.keyboardSuppressed = false
+                if terminal.isFirstResponder {
+                    terminal.resignFirstResponder()
+                }
+                self.applyInputMode(to: terminal)
+            }
+        }
+
+        @objc private func handleSelectionTap(
+            _ gesture: UITapGestureRecognizer
+        ) {
+            guard gesture.state == .ended,
+                  let terminal = gesture.view as? RunnerTerminalView
+            else { return }
+            keyboardSuppressed = true
+            terminal.allowsFirstResponder = true
             applyInputMode(to: terminal)
+            if !terminal.isFirstResponder {
+                terminal.becomeFirstResponder()
+            }
         }
 
         func gestureRecognizerShouldBegin(
@@ -823,6 +889,10 @@ private struct TerminalRepresentable: UIViewRepresentable {
             // scroll and a selection.
             if gestureRecognizer === tapObserver
                 || other === tapObserver
+                || gestureRecognizer === doubleTapObserver
+                || other === doubleTapObserver
+                || gestureRecognizer === tripleTapObserver
+                || other === tripleTapObserver
                 || gestureRecognizer === longPressObserver
                 || other === longPressObserver {
                 return true
