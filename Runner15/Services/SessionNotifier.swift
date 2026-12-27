@@ -8,11 +8,11 @@ import UserNotifications
 /// mission ask), fed by the same overview pushes the badges use
 /// — no extra hub traffic, nothing beyond desktop scope.
 ///
-/// Delivery limits (no push server): notifications fire while
-/// the app is foregrounded, during the short background-task
-/// grace after leaving, when a BGAppRefresh wake happens to run,
-/// and as catch-up on return to foreground (the diff against
-/// the last seen state). A long-suspended or killed app cannot
+/// Delivery limits (no push server): notifications fire during
+/// the short background-task grace after leaving and when a
+/// BGAppRefresh wake happens to run. In the foreground there is
+/// no banner — the session list status colour is the signal
+/// (boss, 2026-12-27). A long-suspended or killed app cannot
 /// be woken reliably without APNs.
 @MainActor
 final class SessionNotifier: NSObject, ObservableObject,
@@ -123,14 +123,16 @@ final class SessionNotifier: NSObject, ObservableObject,
         UNUserNotificationCenter.current().add(request)
     }
 
-    // Foreground: show the banner (boss may be watching another
-    // node) but no sound; badge/haptic already cover the rest.
+    // Foreground: no banner (boss, 2026-12-27 — in-app banner
+    // steals attention; the session list status colour is the
+    // in-app signal: needsYou/unread orange, error red).
+    // Badge only; background delivery is unaffected.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler:
             @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .badge])
+        completionHandler([.badge])
     }
 }
