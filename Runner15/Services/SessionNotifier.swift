@@ -19,9 +19,9 @@ final class SessionNotifier: NSObject, ObservableObject,
     UNUserNotificationCenterDelegate {
     static let enabledKey = "sessionNotifications"
 
-    /// Last seen state per host; nil entry = baseline not yet set.
-    private var lastSnapshots: [String: [String: SessionSnapshot]] = [:]
-    private var lastAsks: [String: [String: String]] = [:]
+    /// Episode-latched transition tracker (duplicate-notification
+    /// guard; see SessionNotificationTracker).
+    private var tracker = SessionNotificationTracker()
     private var ingestScheduled = false
 
     var isEnabled: Bool {
@@ -69,15 +69,11 @@ final class SessionNotifier: NSObject, ObservableObject,
         for (host, overview) in pool.overviewSnapshots() {
             badgeTotal += overview.orangeBadgeCount
                 + overview.errorBadgeCount
-            let snapshots = overview.sessionSnapshots()
-            let asks = overview.missionAsks()
-            let events = sessionTransitionEvents(
-                previous: lastSnapshots[host.id],
-                current: snapshots,
-                previousAsks: lastAsks[host.id],
-                currentAsks: asks)
-            lastSnapshots[host.id] = snapshots
-            lastAsks[host.id] = asks
+            let events = tracker.ingest(
+                host: host.id,
+                snapshots: overview.sessionSnapshots(),
+                asks: overview.missionAsks(),
+                now: Date())
             guard isEnabled else { continue }
             for event in events {
                 post(event, hostName: host.name, badge: badgeTotal)
@@ -91,8 +87,7 @@ final class SessionNotifier: NSObject, ObservableObject,
     /// Sign-out: forget baselines so a different account never
     /// diffs against the previous one's sessions.
     func reset() {
-        lastSnapshots = [:]
-        lastAsks = [:]
+        tracker.reset()
         UIApplication.shared.applicationIconBadgeNumber = 0
     }
 
