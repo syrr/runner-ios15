@@ -204,7 +204,15 @@ public struct SessionNotificationTracker {
                 // change-only): check elapsed before clearing.
                 if let since = state.busySince[id],
                    now.timeIntervalSince(since) >= 5 {
-                    state.latched.removeValue(forKey: key(id, .finished))
+                    if snap.status == "idle", !snap.unread {
+                        // Busy ended already-viewed: that episode
+                        // needs no notification, and a later unread
+                        // flap must not replay it. Keep the latch.
+                        state.latched[key(id, .finished)] = now
+                    } else {
+                        state.latched.removeValue(
+                            forKey: key(id, .finished))
+                    }
                 }
                 state.busySince[id] = nil
             }
